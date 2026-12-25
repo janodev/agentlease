@@ -62,6 +62,15 @@ mechanism. The root `make test` target builds the package and runs every suite.
 | Run records retain each resource mode in schema 2 | Run and exec `leaseDescriptorManifest` tests |
 | Mixed shared/exclusive descriptors survive coordinator death through the child and retain exact compatibility | `RunCommandTests.mixedModeSupervisorDeathRetention` |
 
+# Wait record regression map
+
+| Contract | Primary coverage |
+| --- | --- |
+| A record exists exactly while a process waits, and names everything it asked for | `LeaseSetTests.waitRecordLifetime` |
+| Cancellation and timeout remove the record | `LeaseSetTests.abandonedWaitRecord` |
+| A record that cannot be written does not affect acquisition | `LeaseSetTests.waitRecordFailureIsBestEffort` |
+| Cleanup removes what a killed process left, and nothing while a process waits | `RegistryRetentionTests.leftoverWaitRecords` |
+
 # AgentLease 2.1 retention regression map
 
 The [retention contract](retention.md) uses kernel ownership as the deletion

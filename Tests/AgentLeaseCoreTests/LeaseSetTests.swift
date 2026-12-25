@@ -244,6 +244,97 @@ struct LeaseSetTests {
         #expect(freeProbe.process.terminationStatus == 0, "\(freeProbe.readOutput())")
     }
 
+    @Test("A wait is on record exactly while it lasts")
+    func waitRecordLifetime() async throws {
+        let fixture = try LeaseFixture()
+        defer { fixture.remove() }
+        let owner = try fixture.launchHolder(resources: ["b"], suffix: "wait-owner")
+        defer { terminateIfRunning(owner.process) }
+        try await waitForMarker(at: owner.ready, processes: [owner.process])
+        let paths = try AgentLeasePaths.open(selectedRoot: fixture.root.path)
+        let resources = try ResourceSet(exclusive: ["b"], shared: ["a"])
+
+        // Neither of these waits.
+        try await LeaseSet.acquire(
+            ResourceSet(["free"]), paths: paths, waitSeconds: nil, initialMetadata: fixture.metadata
+        ).release()
+        await #expect(throws: LeaseSetError.timedOut("b")) {
+            try await LeaseSet.acquire(
+                resources, paths: paths, waitSeconds: 0, initialMetadata: fixture.metadata
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.waits.path))
+
+        let asked = Date()
+        let task = Task {
+            try await LeaseSet.acquire(
+                resources, paths: paths, waitSeconds: nil, initialMetadata: fixture.metadata
+            ).release()
+        }
+        defer { task.cancel() }
+        let record = try await fixture.waitForWaitRecord()
+        #expect(record.schemaVersion == 1)
+        #expect(record.coordinatorPID == getpid())
+        #expect(record.resourceLeases == resources.leases)
+        let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        let startedAt = try format.parse(record.startedAt)
+        // The timestamp has no more than milliseconds.
+        #expect(startedAt > asked.addingTimeInterval(-0.01) && startedAt <= Date())
+
+        try makeMarker(at: owner.release)
+        try await task.value
+        #expect(try fixture.waitFiles().isEmpty)
+        try await waitForExit(owner.process)
+    }
+
+    @Test("A wait that ends without the leases leaves no record", arguments: [nil, 0.1])
+    func abandonedWaitRecord(waitSeconds: Double?) async throws {
+        let fixture = try LeaseFixture()
+        defer { fixture.remove() }
+        let owner = try fixture.launchHolder(resources: ["b"], suffix: "abandoned-owner")
+        defer { terminateIfRunning(owner.process) }
+        try await waitForMarker(at: owner.ready, processes: [owner.process])
+        let paths = try AgentLeasePaths.open(selectedRoot: fixture.root.path)
+        let resources = try ResourceSet(["b"])
+        let task = Task {
+            try await LeaseSet.acquire(
+                resources, paths: paths, waitSeconds: waitSeconds, initialMetadata: fixture.metadata
+            ).release()
+        }
+        if waitSeconds == nil {
+            _ = try await fixture.waitForWaitRecord()
+            task.cancel()
+        }
+        await #expect(throws: (any Error).self) { try await task.value }
+        #expect(try fixture.waitFiles().isEmpty)
+        try makeMarker(at: owner.release)
+        try await waitForExit(owner.process)
+    }
+
+    @Test("A wait that cannot be recorded still gets its lease")
+    func waitRecordFailureIsBestEffort() async throws {
+        let fixture = try LeaseFixture()
+        defer { fixture.remove() }
+        let owner = try fixture.launchHolder(resources: ["b"], suffix: "unrecorded-owner")
+        defer { terminateIfRunning(owner.process) }
+        try await waitForMarker(at: owner.ready, processes: [owner.process])
+        let paths = try AgentLeasePaths.open(selectedRoot: fixture.root.path)
+        try Data().write(to: fixture.waits)
+        let resources = try ResourceSet(["b"])
+        let (contention, continuation) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            try await LeaseSet.acquire(
+                resources, paths: paths, waitSeconds: 10, initialMetadata: fixture.metadata,
+                onContention: { _, _ in continuation.finish() }
+            ).release()
+        }
+        for await _ in contention {}
+        try makeMarker(at: owner.release)
+        try await task.value
+        #expect(try Data(contentsOf: fixture.waits).isEmpty)
+        try await waitForExit(owner.process)
+    }
+
     @Test("Acquisition writes bounded diagnostic metadata")
     func acquisitionMetadata() async throws {
         let fixture = try LeaseFixture()
@@ -368,6 +459,24 @@ private struct LeaseFixture: Sendable {
 
     func remove() {
         try? FileManager.default.removeItem(at: root.deletingLastPathComponent())
+    }
+
+    var waits: URL { root.appendingPathComponent(WaitRecord.directoryName) }
+
+    func waitFiles() throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: waits, includingPropertiesForKeys: nil)
+    }
+
+    func waitForWaitRecord(timeout: Duration = .seconds(5)) async throws -> WaitRecord {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while clock.now < deadline {
+            if let file = try? waitFiles().first(where: { $0.pathExtension == "json" }) {
+                return try JSONDecoder().decode(WaitRecord.self, from: Data(contentsOf: file))
+            }
+            try await clock.sleep(for: .milliseconds(20))
+        }
+        throw AgentLeaseTestError.markerTimeout("wait record")
     }
 
     func waitForMetadata(

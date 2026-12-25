@@ -63,6 +63,10 @@ and descendants after coordinator exit. A historical record may remain longer
 than seven days while another run uses the same resource. Malformed, oversized,
 unrecognized, and unsafe entries remain untouched and appear as errors.
 
+Wait records need neither an age nor a probe. A process that waits holds a shared
+registry claim, so under the exclusive one every record left belongs to a process
+that was killed. Cleanup removes them all, and reports them as `waitRecord`.
+
 Explicit protections preserve selected lock inodes or diagnostic run records.
 They are useful for idle descriptor handoffs and saved evidence that still
 refers to a persistent path. A protected lock does not automatically preserve

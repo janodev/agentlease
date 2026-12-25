@@ -146,6 +146,15 @@ public final class AgentLeasePaths: @unchecked Sendable {
         )
     }
 
+    /// Created by the first process that waits. The caller closes the descriptor.
+    func openWaitsDirectory() throws -> Int32 {
+        try Self.createAndOpenDirectory(
+            named: WaitRecord.directoryName,
+            parentDescriptor: rootDirectoryDescriptor,
+            displayPath: rootPath + "/" + WaitRecord.directoryName
+        )
+    }
+
     private static func canonicalDirectoryPath(_ path: String) throws -> String {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
         let result = path.withCString { pointer in

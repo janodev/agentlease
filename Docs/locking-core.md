@@ -74,6 +74,14 @@ exclusive lock is held. Shared holders never mutate the common metadata file,
 because multiple in-place truncate/write sequences would race. Metadata failure
 is collected as a diagnostic and never changes lock ownership.
 
+`LeaseSet` publishes a `WaitRecord` in the root's `waits` directory when it first
+finds a resource taken and is going to wait: the coordinator's process identifier,
+the requested leases, and since when it waits. It removes the record when the wait
+ends in any way, still under its registry claim. The directory is created by the
+first wait. Failure to write a record is ignored, because only observers use it. A
+killed process leaves its record behind, so a record never proves that something
+waits. A zero wait writes none.
+
 Every acquired set can produce the bounded, deterministic
 `AGENTLEASE_LEASE_DESCRIPTORS` manifest described in
 [Shared resources and inherited descriptor manifest](shared-resources.md).

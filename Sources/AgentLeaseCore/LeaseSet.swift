@@ -166,6 +166,10 @@ public final class LeaseSet: Sendable {
         var acquiredCount = 0
         var metadataIssues: [MetadataWriteIssue] = []
         var didReportContention = false
+        var didStartWaiting = false
+        var wait: PublishedWait?
+        // This runs before the registry claim is released, so cleanup never meets a live record.
+        defer { wait?.remove() }
         do {
             for lock in openedLocks {
                 var attempts = 0
@@ -200,6 +204,17 @@ public final class LeaseSet: Sendable {
                     }
                     guard let delay = deadline.pollingDelay else {
                         throw LeaseSetError.timedOut(lock.resource.value)
+                    }
+                    if !didStartWaiting {
+                        didStartWaiting = true
+                        wait = PublishedWait(
+                            WaitRecord(
+                                coordinatorPID: getpid(),
+                                resourceLeases: resources.leases,
+                                startedAt: RunRecord.timestamp()
+                            ),
+                            paths: paths
+                        )
                     }
                     try await Task.sleep(for: delay)
                 }

@@ -24,7 +24,7 @@ public struct CleanupOptions: Sendable {
 }
 
 public struct CleanupEntry: Codable, Equatable, Sendable {
-    public enum Kind: String, Codable, Sendable { case resourceLock, runRecord }
+    public enum Kind: String, Codable, Sendable { case resourceLock, runRecord, waitRecord }
     public enum Action: String, Codable, Sendable { case kept, wouldRemove, removed, failed }
     public let kind: Kind
     public let fileName: String
@@ -144,6 +144,26 @@ public enum LeaseCleanup {
         for name in names(in: paths.locksDirectoryDescriptor, report: &report) {
             inspectLock(name, paths: paths, options: options, protections: protections,
                         cutoff: cutoff, report: &report)
+        }
+        removeWaits(paths: paths, options: options, report: &report)
+    }
+
+    /// Whoever waits holds a shared registry claim, so nobody does now. Any record left is from a
+    /// process that was killed, whatever its age.
+    private static func removeWaits(paths: AgentLeasePaths, options: CleanupOptions, report: inout CleanupReport) {
+        var status = stat()
+        guard fstatat(paths.rootDirectoryDescriptor, WaitRecord.directoryName, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return }
+        do {
+            let directory = try paths.openWaitsDirectory()
+            defer { _ = Darwin.close(directory) }
+            for name in names(in: directory, report: &report) {
+                withSafeFile(name, directory: directory, kind: .waitRecord, report: &report) { descriptor, _, report in
+                    retire(name, directory: directory, descriptor: descriptor, kind: .waitRecord,
+                           reason: "nobodyWaits", execute: options.execute, report: &report)
+                }
+            }
+        } catch {
+            fail(WaitRecord.directoryName, kind: .waitRecord, error, report: &report)
         }
     }
 
@@ -289,7 +309,7 @@ public enum LeaseCleanup {
 
     private static func retire(
         _ name: String, directory: Int32, descriptor: Int32, kind: CleanupEntry.Kind,
-        execute: Bool, report: inout CleanupReport
+        reason: String = "oldAndKernelFree", execute: Bool, report: inout CleanupReport
     ) {
         do {
             try SafeStateFile.validate(descriptor, directory: directory, name: name)
@@ -297,7 +317,7 @@ public enum LeaseCleanup {
             report.eligibleCount += 1
             if execute { report.removedCount += 1 }
             report.entries.append(CleanupEntry(kind: kind, fileName: name,
-                                               action: execute ? .removed : .wouldRemove, reason: "oldAndKernelFree"))
+                                               action: execute ? .removed : .wouldRemove, reason: reason))
         } catch { fail(name, kind: kind, error, report: &report) }
     }
 

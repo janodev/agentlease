@@ -107,6 +107,44 @@ struct RegistryRetentionTests {
         #expect(!fixture.exists(record))
     }
 
+    @Test("Cleanup removes the wait record of a killed process, and none while a process waits")
+    func leftoverWaitRecords() async throws {
+        let fixture = try RetentionFixture()
+        defer { fixture.remove() }
+        let resource = try ResourceName("retention:waited")
+        let owner = try FileLock(resource: resource, paths: fixture.paths)
+        defer { owner.release() }
+        try #require(try owner.tryAcquire())
+        let marker = fixture.parent.appendingPathComponent("never")
+        let waiter = try launchAgentLeaseHelper([
+            "hold-lease", fixture.paths.rootPath, marker.path, marker.path, resource.value,
+        ])
+        defer { terminateIfRunning(waiter) }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while try fixture.waits().isEmpty, clock.now < deadline {
+            try await clock.sleep(for: .milliseconds(20))
+        }
+        let record = try #require(try fixture.waits().first)
+        #expect(try LeaseCleanup.perform(paths: fixture.paths, options: CleanupOptions(execute: true)).busy)
+        #expect(fixture.exists(record))
+
+        try #require(kill(waiter.process.processIdentifier, SIGKILL) == 0)
+        try await waitForExit(waiter)
+        #expect(fixture.exists(record))
+        let gate = try fixture.openGate()
+        defer { _ = Darwin.close(gate) }
+        try await waitForExclusiveRegistryProbe(gate)
+        try #require(flock(gate, LOCK_UN) == 0)
+        let preview = try LeaseCleanup.perform(paths: fixture.paths)
+        #expect(preview.entries.filter { $0.kind == .waitRecord }.map(\.action) == [.wouldRemove])
+        #expect(fixture.exists(record))
+        let result = try LeaseCleanup.perform(paths: fixture.paths, options: CleanupOptions(execute: true))
+        #expect(result.errors.isEmpty)
+        #expect(result.entries.filter { $0.kind == .waitRecord }.map(\.action) == [.removed])
+        #expect(try fixture.waits().isEmpty)
+    }
+
     @Test("Retention uses completed time and live coordinator identity rather than stale file age alone")
     func recordRetention() throws {
         let fixture = try RetentionFixture()
@@ -267,6 +305,13 @@ private struct RetentionFixture {
 
     func lockURL(_ resource: ResourceName) -> URL {
         root.appendingPathComponent("locks/\(resource.lockFileName)")
+    }
+
+    func waits() throws -> [URL] {
+        let folder = root.appendingPathComponent(WaitRecord.directoryName)
+        guard exists(folder) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
     }
 
     func idle(_ value: String) throws -> URL {
