@@ -62,6 +62,14 @@ mechanism. The root `make test` target builds the package and runs every suite.
 | Run records retain each resource mode in schema 2 | Run and exec `leaseDescriptorManifest` tests |
 | Mixed shared/exclusive descriptors survive coordinator death through the child and retain exact compatibility | `RunCommandTests.mixedModeSupervisorDeathRetention` |
 
+# Lease policy regression map
+
+| Contract | Primary coverage |
+| --- | --- |
+| Standard kinds, replaced and added kinds, and extra resources | `LeasePolicyTests` |
+| An unusable file or unknown kind stops the command before it runs | `LeasePolicyTests.unusableFiles`, `RunCommandTests.kindErrorsStopTheCommand` |
+| `run` and `exec` acquire the resources of a kind | `RunCommandTests.kindSelectsResources` |
+
 # Wait record regression map
 
 | Contract | Primary coverage |

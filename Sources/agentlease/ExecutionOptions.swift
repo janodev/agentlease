@@ -4,6 +4,12 @@ import ArgumentParser
 struct ExecutionOptions: ParsableArguments, Sendable {
     @Option(
         name: .long,
+        help: "Kind of work, such as compile, test, parallel-test, or performance-test. The state root's policy.json says which resources it takes."
+    )
+    var kind: String?
+
+    @Option(
+        name: .long,
         help: "Named resource to own exclusively; repeat for multiple resources."
     )
     var resource: [String] = []
@@ -38,7 +44,9 @@ struct ExecutionOptions: ParsableArguments, Sendable {
         }
         command.removeFirst()
         do {
-            _ = try ResourceSet(exclusive: resource, shared: sharedResource)
+            if kind == nil || !(resource + sharedResource).isEmpty {
+                _ = try ResourceSet(exclusive: resource, shared: sharedResource)
+            }
             try TextFieldValidator.validate(label, field: "label")
             try TextFieldValidator.validate(bead, field: "bead")
         } catch {
@@ -51,5 +59,11 @@ struct ExecutionOptions: ParsableArguments, Sendable {
         guard !command.isEmpty else {
             throw ValidationError("provide a command after '--'")
         }
+    }
+
+    func resources(stateRoot: String) throws -> ResourceSet {
+        guard let kind else { return try ResourceSet(exclusive: resource, shared: sharedResource) }
+        return try LeasePolicy(stateRoot: stateRoot)
+            .resources(for: kind, exclusive: resource, shared: sharedResource)
     }
 }

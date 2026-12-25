@@ -29,17 +29,6 @@ private struct ExecExecutor: Sendable {
             return 70
         }
 
-        let resources: ResourceSet
-        do {
-            resources = try ResourceSet(
-                exclusive: options.resource,
-                shared: options.sharedResource
-            )
-        } catch {
-            stderr(String(describing: error))
-            return 64
-        }
-
         let workingDirectory = FileManager.default.currentDirectoryPath
         let resolvedExecutable: ResolvedExecutable
         do {
@@ -66,6 +55,14 @@ private struct ExecExecutor: Sendable {
         } catch {
             stderr(String(describing: error))
             return 70
+        }
+
+        let resources: ResourceSet
+        do {
+            resources = try options.resources(stateRoot: paths.rootPath)
+        } catch {
+            stderr((error as? AgentLeaseFailure)?.description ?? String(describing: error))
+            return 64
         }
 
         // Maintenance runs before any acquisition claim and never blocks on busy work.

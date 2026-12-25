@@ -24,7 +24,8 @@ resources as exclusive.
 --shared-resource <name>  Acquire a shared lease.
 ```
 
-At least one option is required. The combined set has at most 64 names and its
+At least one option is required, unless `--kind` selects the resources from the
+[lease policy](lease-policy.md). The combined set has at most 64 names and its
 sorted comma-separated representation has at most 4,096 UTF-8 bytes. Duplicate
 names are rejected across and within modes. AgentLease validates the full set,
 sorts it once by resource-name UTF-8 bytes, opens every persistent lock file,

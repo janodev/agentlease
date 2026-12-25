@@ -77,6 +77,25 @@ for an exclusive holder. A name may appear only once across both modes.
 AgentLease sorts the complete mixed-mode set before acquisition, so callers may
 list resources in any order without introducing lock-order deadlocks.
 
+Most commands can say what kind of work they do instead of naming resources:
+
+```sh
+agentlease run --kind compile -- swift build --build-tests
+agentlease run --kind parallel-test -- swift test --skip-build
+```
+
+| Kind | Exclusive | Shared |
+| --- | --- | --- |
+| `compile` | `host:compile` | |
+| `test` | | `host:test` |
+| `parallel-test` | `host:parallel-test` | `host:test` |
+| `performance-test` | `host:compile`, `host:test` | |
+
+Use `parallel-test` for suites that keep every core busy, as Swift Testing does by
+default. They take turns, while a `test` can run at any time except during a
+`performance-test`. To change a kind or add one, create `~/.agentlease/policy.json`.
+See [lease policy](Docs/lease-policy.md).
+
 Supervise a noninteractive command:
 
 ```sh
@@ -117,6 +136,7 @@ free.
 Common options for `run` and `exec` are:
 
 ```text
+--kind <kind>            Kind of work, whose resources come from the lease policy.
 --resource <name>        Repeatable exclusive resource.
 --shared-resource <name> Repeatable shared resource.
 --label <text>          Optional 1...256-byte diagnostic label.
@@ -126,7 +146,7 @@ Common options for `run` and `exec` are:
 -- <executable> [args]  Required direct argument boundary; no implicit shell.
 ```
 
-At least one resource option is required. The 64-resource and 4,096-byte
+A kind or at least one resource is required, and both can be combined. The 64-resource and 4,096-byte
 comma-separated name limits apply to the combined set.
 
 For a shell pipeline, request the shell explicitly:

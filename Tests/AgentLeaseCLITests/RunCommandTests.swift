@@ -106,6 +106,44 @@ struct RunCommandTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.stateRoot.path))
     }
 
+    @Test("A kind takes the resources of the policy", arguments: ["run", "exec"])
+    func kindSelectsResources(command: String) throws {
+        let fixture = try CLIFixture()
+        defer { fixture.remove() }
+        let standard = try fixture.agentLease([command, "--kind", "parallel-test", "--", "/usr/bin/true"])
+        standard.process.waitUntilExit()
+        #expect(standard.process.terminationStatus == 0, "\(standard.errorText())")
+        #expect(try fixture.readRecords().map(\.resourceLeases) == [
+            ResourceSet(exclusive: ["host:parallel-test"], shared: ["host:test"]).leases,
+        ])
+
+        try Data(#"{"parallel-test": {"shared": ["custom"]}}"#.utf8)
+            .write(to: fixture.stateRoot.appendingPathComponent("policy.json"))
+        let custom = try fixture.agentLease([
+            command, "--kind", "parallel-test", "--resource", "extra", "--", "/usr/bin/true",
+        ])
+        custom.process.waitUntilExit()
+        #expect(custom.process.terminationStatus == 0, "\(custom.errorText())")
+        #expect(try fixture.readRecords().map(\.resourceLeases).contains(
+            ResourceSet(exclusive: ["extra"], shared: ["custom"]).leases
+        ))
+    }
+
+    @Test("An unknown kind or unusable policy stops the command", arguments: ["{}", "{"])
+    func kindErrorsStopTheCommand(policy: String) throws {
+        let fixture = try CLIFixture()
+        defer { fixture.remove() }
+        _ = try AgentLeasePaths.open(selectedRoot: fixture.stateRoot.path)
+        try Data(policy.utf8).write(to: fixture.stateRoot.appendingPathComponent("policy.json"))
+        let marker = fixture.parent.appendingPathComponent("ran")
+        let child = try fixture.agentLease(["run", "--kind", "typo", "--", "/usr/bin/touch", marker.path])
+        child.process.waitUntilExit()
+        #expect(child.process.terminationStatus == 64)
+        #expect(child.errorText().contains("policy.json"))
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect(try fixture.readRecords().isEmpty)
+    }
+
     @Test("Preserves argv, child exit status, records, and attached output streams")
     func argumentsRecordsAndOutput() throws {
         let fixture = try CLIFixture()
