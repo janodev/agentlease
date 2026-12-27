@@ -5,6 +5,51 @@ import Testing
 
 @Suite("agentlease cleanup", .serialized)
 struct CleanupCommandTests {
+    @Test("Cleanup recognizes only abandoned atomic run writes under the exclusive registry claim")
+    func interruptedRunPublication() async throws {
+        let f = try CLIFixture()
+        defer { f.remove() }
+        let paths = try AgentLeasePaths.open(selectedRoot: f.stateRoot.path)
+        let runs = f.stateRoot.appendingPathComponent("runs")
+        let id = UUID().uuidString
+        let name = ".\(id).json.\(UUID().uuidString).tmp"
+        let scratch = runs.appendingPathComponent(name)
+        let claim = try RegistryGate.shared(paths: paths)
+        defer { claim.release() }
+        // Model a writer interrupted after O_EXCL and before the rename.
+        try Data("{".utf8).write(to: scratch)
+        try #require(chmod(scratch.path, 0o600) == 0)
+        let execute = ["cleanup", "--execute", "--json"]
+        let immediate = execute + ["--older-than-days", "0"]
+        #expect(try await cleanupReport(f.agentLease(immediate)).busy)
+        claim.release()
+        #expect(try await cleanupReport(f.agentLease(execute)).removedCount == 0)
+        #expect(try await cleanupReport(f.agentLease(immediate + ["--keep-run-id", id])).removedCount == 0)
+        let fd = open(scratch.path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
+        try #require(fd >= 0)
+        defer { _ = close(fd) }
+        try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        #expect(try await cleanupReport(f.agentLease(immediate)).removedCount == 0)
+        try #require(flock(fd, LOCK_UN) == 0)
+        let preview = try await cleanupReport(f.agentLease(["cleanup", "--json", "--older-than-days", "0"]))
+        #expect(preview.eligibleCount == 1)
+        #expect(preview.removedCount == 0)
+        #expect(FileManager.default.fileExists(atPath: scratch.path))
+        let report = try await cleanupReport(f.agentLease(immediate))
+        #expect(report.removedCount == 1)
+        #expect(report.entries.first?.reason == "abandonedRunWrite")
+        #expect(!FileManager.default.fileExists(atPath: scratch.path))
+
+        let lookalike = runs.appendingPathComponent(".\(id).json.backup.tmp")
+        try Data("keep".utf8).write(to: lookalike)
+        try #require(chmod(lookalike.path, 0o600) == 0)
+        try FileManager.default.createSymbolicLink(at: scratch, withDestinationURL: lookalike)
+        let rejected = try await cleanupReport(f.agentLease(immediate), expectedExit: 70)
+        #expect(rejected.errors.count == 2)
+        #expect(rejected.removedCount == 0)
+        #expect(try Data(contentsOf: scratch) == Data("keep".utf8))
+    }
+
     @Test("An exhausted positive registry budget times out, while explicit zero retains its immediate probe", arguments: ["run", "exec"])
     func positiveBudgetIsNotImmediateProbe(mode: String) async throws {
         let fixture = try CLIFixture()

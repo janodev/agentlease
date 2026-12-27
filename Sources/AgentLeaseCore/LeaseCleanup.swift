@@ -199,6 +199,24 @@ public enum LeaseCleanup {
         cutoff: TimeInterval, report: inout CleanupReport
     ) {
         let kind = CleanupEntry.Kind.runRecord
+        // A live replace holds a shared registry claim through rename. An
+        // interrupted write can be empty or partial, so never parse it as a run.
+        if let runID = AtomicJSONStore.temporaryRunID(name) {
+            let directory = paths.runsDirectoryDescriptor
+            withSafeFile(name, directory: directory, kind: kind, report: &report) { descriptor, status, report in
+                if options.protectedRunIDs.contains(runID) {
+                    keep(name, kind: kind, "protected", report: &report)
+                } else if modificationTime(status) >= cutoff {
+                    keep(name, kind: kind, "recent", report: &report)
+                } else if !tryLock(descriptor) {
+                    keep(name, kind: kind, "heldOrUnprobeable", report: &report)
+                } else {
+                    retire(name, directory: directory, descriptor: descriptor, kind: kind,
+                           reason: "abandonedRunWrite", execute: options.execute, report: &report)
+                }
+            }
+            return
+        }
         guard name.hasSuffix(".json"), UUID(uuidString: String(name.dropLast(5))) != nil else {
             fail(name, kind: kind, invalid("unexpected run entry"), report: &report)
             return

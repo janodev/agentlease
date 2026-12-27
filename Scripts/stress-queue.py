@@ -68,8 +68,9 @@ def stress(binary, duration):
             for path in Path(home, 'locks').glob('*'):
                 with path.open('r+') as file:
                     fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            subprocess.run([binary, 'cleanup', '--execute', '--older-than-days', '0', '--json'],
-                           env=env, check=True, stdout=subprocess.DEVNULL)
+            cleanup = subprocess.run([binary, 'cleanup', '--execute', '--older-than-days', '0', '--json'],
+                                     env=env, capture_output=True)
+            assert cleanup.returncode == 0, (cleanup.stdout, cleanup.stderr)
             for subdir in ['waits', 'locks', 'runs']:
                 assert not list(Path(home, subdir).glob('*')), subdir
     print(dict(counts), 'longest batch', longest)

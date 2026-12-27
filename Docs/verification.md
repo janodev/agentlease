@@ -92,6 +92,7 @@ oracle, with explicit assertions on file existence and inode identity.
 | Unsafe links, permissions, directories, unexpected names, and malformed JSON remain untouched with reported errors | `RegistryRetentionTests.unsafeEntriesFailClosed`, `CleanupCommandTests.unsafeRecordFailure` |
 | Evidence protections, fresh locks, default-off automatic cleanup, invalid protection values, daily throttle, busy skips, and permanent gate identity | `RegistryRetentionTests.keepAndDailyThrottle`, `pendingOpenAndRecreation` |
 | Production CLI preview/execute JSON honors digest, canonical path, and run-ID protection flags | `CleanupCommandTests.previewExecuteAndEvidenceKeep` |
+| Interrupted atomic publication, age and run ID protection, live claims, locked files and unsafe lookalikes | `CleanupCommandTests.interruptedRunPublication` |
 | A real inherited descendant keeps the old resource inode and historical run after direct replacement exits | `CleanupCommandTests.descendantHeldResource` |
 | SIGTERM cancels registry admission before publishing a record or starting a child while cleanup retains the exclusive gate | `CleanupCommandTests.signalDuringRegistryAdmission` |
 

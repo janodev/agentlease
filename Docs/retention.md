@@ -63,6 +63,13 @@ and descendants after coordinator exit. A historical record may remain longer
 than seven days while another run uses the same resource. Malformed, oversized,
 unrecognized, and unsafe entries remain untouched and appear as errors.
 
+A killed writer can leave `runs/.<run UUID>.json.<nonce UUID>.tmp` before
+rename. Only the exact private UUID format used by `AtomicJSONStore` qualifies.
+Under the exclusive registry claim no publication can be in flight. Cleanup
+still validates the file, checks age and run ID protection, takes an independent
+exclusive flock and verifies the inode before removal. Preview and execution
+report `abandonedRunWrite`. Other unexpected files still produce errors.
+
 During cleanup, wait records need neither an age nor a probe. A process that waits holds a shared
 registry claim, so under the exclusive one every record left belongs to a process
 that was killed. Cleanup removes them all, and reports them as `waitRecord`.

@@ -141,6 +141,17 @@ public final class AtomicJSONStore: Sendable {
         )
     }
 
+    /// The exact private filename used by replace for a UUID run record.
+    /// No other temporary files belong to run-record cleanup.
+    static func temporaryRunID(_ name: String) -> String? {
+        guard name.hasPrefix("."), name.hasSuffix(".tmp") else { return nil }
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 5, let run = UUID(uuidString: String(parts[1])),
+              let nonce = UUID(uuidString: String(parts[3])),
+              name == ".\(run.uuidString).json.\(nonce.uuidString).tmp" else { return nil }
+        return run.uuidString
+    }
+
     private static func isSafeRecordName(_ name: String) -> Bool {
         !name.isEmpty
             && name != "."
