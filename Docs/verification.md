@@ -120,7 +120,10 @@ binary built at 06ba688 and one built from this checkout.
 
 ~~~sh
 python3 Scripts/check-compatibility.py "$old" "$new"
+# Keep each agentlease-spike-helper beside the corresponding binary.
+python3 Scripts/check-legacy-cycle.py "$old" "$new"
 python3 Scripts/check-stream.py "$new"
+python3 Scripts/check-pause-race.py "$new"
 python3 Scripts/stress-queue.py "$new" 240
 python3 Scripts/wait-cpu.py "$old" 30
 python3 Scripts/wait-cpu.py "$new" 30

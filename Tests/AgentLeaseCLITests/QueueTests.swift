@@ -168,8 +168,8 @@ struct QueueTests {
         for child in [owner, partial, high] { try await result(child) }
     }
 
-    private func acquire(_ resource: String, paths: AgentLeasePaths, seconds: Double = 2) async throws -> LeaseSet {
-        try await LeaseSet.acquire(ResourceSet([resource]), paths: paths, waitSeconds: seconds) { lease in
+    private func acquire(_ resource: String, paths: AgentLeasePaths, seconds: Double = 2, environment: [String: String] = [:]) async throws -> LeaseSet {
+        try await LeaseSet.acquire(ResourceSet([resource]), paths: paths, waitSeconds: seconds, environment: environment) { lease in
             LockMetadata(resourceName: lease.resource.value, leaseMode: lease.mode, runID: "test",
                          coordinatorPID: getpid(), childPID: nil, mode: .run, state: .acquired,
                          label: "nested", bead: nil, acquiredAt: RunRecord.timestamp())
@@ -268,6 +268,8 @@ struct QueueTests {
         try #require(live(f).isEmpty && pause.process.isRunning)
         try await result(f.agentLease(probe), 75)
         if signal == 0 {
+            try await result(f.agentLease(["resume"], environment: [PauseSession.resumeSessionKey: UUID().uuidString]))
+            #expect(pause.process.isRunning)
             try await result(f.agentLease(["resume"]))
         } else {
             #expect(kill(pause.process.processIdentifier, signal) == 0)
@@ -319,5 +321,87 @@ struct QueueTests {
         try await acquire("b", paths: paths).release()
         outer.release()
         for p in [first, second, child] { try await result(p) }
+    }
+    @Test("Current readers preserve the old schema and close queue descriptors on exec")
+    func queueDescriptors() async throws {
+        struct LegacyWait: Decodable {
+            let schemaVersion: Int
+            let coordinatorPID: Int32
+            let resourceLeases: [ResourceLease]
+            let startedAt: String
+        }
+        let f = try CLIFixture()
+        defer { f.remove() }
+        let owner = try await hold(f, ["--resource", "a"])
+        defer { terminate(owner.process) }
+        let paths = try AgentLeasePaths.open(selectedRoot: f.stateRoot.path)
+        let first = Task { try await acquire("a", paths: paths, seconds: 5) }
+        defer { first.cancel() }
+        let end = ContinuousClock.now + .seconds(3)
+        while live(f).isEmpty, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+        let second = Task { try await acquire("a", paths: paths, seconds: 5) }
+        defer { second.cancel() }
+        while live(f).count != 2, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+        let record = try #require(live(f).first)
+        let file = URL(filePath: paths.rootPath + "/waits/" + (try #require(record.id)) + ".json")
+        let legacy = try JSONDecoder().decode(LegacyWait.self, from: Data(contentsOf: file))
+        #expect(legacy.schemaVersion == 1)
+        #expect(legacy.coordinatorPID == getpid())
+        #expect(legacy.resourceLeases == record.resourceLeases)
+        #expect(legacy.startedAt == record.startedAt)
+        var descriptors: [Int32] = []
+        for fd in 3..<min(4096, getdtablesize()) {
+            var bytes = [CChar](repeating: 0, count: Int(PATH_MAX))
+            guard fcntl(fd, F_GETPATH, &bytes) == 0 else { continue }
+            let name = String(decoding: bytes.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            if name.hasPrefix(paths.rootPath + "/waits") {
+                descriptors.append(fd)
+                #expect(fcntl(fd, F_GETFD) & FD_CLOEXEC != 0)
+            }
+        }
+        // Two publication files and their directories, plus an independent probe.
+        #expect(descriptors.count >= 5)
+        var pid: pid_t = 0
+        let shell = "/bin/sh"
+        let script = "exec /usr/sbin/lsof -p $$ | /usr/bin/grep -F '/waits/'"
+        let argv = [strdup(shell), strdup("-c"), strdup(script), nil]
+        defer { for value in argv { free(value) } }
+        var arguments = argv
+        try #require(posix_spawn(&pid, shell, nil, nil, &arguments, environ) == 0)
+        var status: Int32 = 0
+        #expect(waitpid(pid, &status, 0) == pid)
+        #expect(status == 256)
+        first.cancel()
+        second.cancel()
+        _ = try? await first.value
+        _ = try? await second.value
+    }
+
+    @Test("A different inherited registry and a leftover old wait cannot bypass high work")
+    func registryAndLegacyIsolation() async throws {
+        let f = try CLIFixture()
+        defer { f.remove() }
+        let other = try CLIFixture()
+        defer { other.remove() }
+        let foreign = try await hold(other, ["--resource", "a"])
+        defer { terminate(foreign.process) }
+        let paths = try AgentLeasePaths.open(selectedRoot: f.stateRoot.path)
+        let owner = try await hold(f, ["--resource", "a"])
+        defer { terminate(owner.process) }
+        let high = try f.agentLease(["exec", "--priority", "high", "--resource", "a", "--resource", "z", "--", "/usr/bin/true"])
+        defer { terminate(high.process) }
+        try await waiting(high, in: f)
+        let slot = try await acquire("slot", paths: paths)
+        defer { slot.release() }
+        let legacy = WaitRecord(coordinatorPID: getpid(), resourceLeases: try ResourceSet(["a", "slot"]).leases,
+                                startedAt: RunRecord.timestamp())
+        let old = URL(filePath: paths.rootPath + "/waits/" + UUID().uuidString + ".json")
+        try JSONEncoder().encode(legacy).write(to: old)
+        try #require(chmod(old.path, 0o600) == 0)
+        let environment = [AgentLeasePaths.homeEnvironmentKey: other.stateRoot.path, ChildEnvironment.heldResourcesKey: "a"]
+        await #expect(throws: LeaseSetError.timedOut("z")) {
+            try await acquire("z", paths: paths, seconds: 0, environment: environment)
+        }
+        #expect(FileManager.default.fileExists(atPath: old.path))
     }
 }

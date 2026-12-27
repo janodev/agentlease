@@ -150,7 +150,7 @@ public final class LeaseSet: Sendable {
         }
         let priority = try priority ?? LeasePriority.resolve(environment: environment, fallback: resources.priority)
         let registry = try RegistryIdentity(paths)
-        let inherited = Set((environment[ChildEnvironment.heldResourcesKey] ?? "").split(separator: ",").map(String.init))
+        let inherited = registry.inherited(in: environment)
         try checkDescriptorLimit(resourceCount: resources.resources.count)
         let deadline = MonotonicDeadline(waitSeconds: waitSeconds)
         let admission = try await RegistryGate.shared(paths: paths, waitSeconds: waitSeconds)
@@ -178,10 +178,12 @@ public final class LeaseSet: Sendable {
         var acquiredCount = 0
         var metadataIssues: [MetadataWriteIssue] = []
         var didReportContention = false
+        var didReportQueue = false
         var waitingFor = resources.leases[0]
         var queue = AdmissionQueue()
         var request = WaitRecord(leases: resources.leases, priority: priority)
         var wait: PublishedWait?
+        var published: WaitRecord?
         // This runs before the registry claim is released, so cleanup never meets a live record.
         defer { wait?.remove() }
         do {
@@ -193,16 +195,16 @@ public final class LeaseSet: Sendable {
                     if deadline.expiredBeforeAttempt(attempts: attempts) {
                         throw LeaseSetError.timedOut(waitingFor.resource.value)
                     }
-                    attempts += 1
                     var blocker: QueueBlocker?
                     if acquiredCount == 0 {
-                        let held = registry.held.union(inherited).sorted()
-                        if held != request.outerResources {
-                            request.outerResources = held
-                            wait?.update(request)
-                        }
+                        request.outerResources = registry.held.union(inherited).sorted()
                         blocker = queue.blocker(for: request, paths: paths)
+                        try Task.checkCancellation()
+                        if deadline.expiredBeforeAttempt(attempts: attempts) {
+                            throw LeaseSetError.timedOut(blocker?.lease.resource.value ?? waitingFor.resource.value)
+                        }
                     }
+                    attempts += 1
                     if try blocker == nil && lock.tryAcquire() {
                         acquiredCount += 1
                         let resourceLease = ResourceLease(
@@ -221,20 +223,21 @@ public final class LeaseSet: Sendable {
 
                     let contested = blocker?.lease ?? resources.leases[acquiredCount]
                     waitingFor = contested
-                    if !didReportContention {
+                    if !didReportContention || (blocker != nil && !didReportQueue) {
                         didReportContention = true
+                        didReportQueue = blocker != nil
                         onContention(contested, blocker.map { .queued($0.record) } ?? lock.readMetadata())
                     }
                     guard let delay = deadline.pollingDelay(yielding: blocker != nil) else {
                         throw LeaseSetError.timedOut(contested.resource.value)
                     }
+                    request.currentIndex = acquiredCount
                     if wait == nil {
                         request.label = initialMetadata(contested).label
-                        request.currentIndex = acquiredCount
                         wait = PublishedWait(request, paths: paths)
-                    } else if request.currentIndex != acquiredCount {
-                        request.currentIndex = acquiredCount
-                        wait?.update(request)
+                        if wait != nil { published = request }
+                    } else if request != published, wait?.update(request) == true {
+                        published = request
                     }
                     try await Task.sleep(for: delay)
                 }

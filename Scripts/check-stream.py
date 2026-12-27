@@ -13,7 +13,7 @@ for performance in [False, True]:
         children = []
 
         def start(options, script):
-            p = subprocess.Popen([sys.argv[1], 'exec', *options, '--', '/bin/sh', '-c', script],
+            p = subprocess.Popen([Path(sys.argv[1]).absolute(), 'exec', *options, '--', '/bin/sh', '-c', script],
                                  cwd=home, env=env, stderr=subprocess.DEVNULL)
             children.append(p)
             return p

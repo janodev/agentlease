@@ -1,5 +1,6 @@
 import AgentLeaseCore
 import ArgumentParser
+import Foundation
 
 struct PauseCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -36,7 +37,10 @@ struct ResumeCommand: AsyncParsableCommand {
     )
 
     mutating func run() async throws {
-        let resumed = try await PauseSession.resume(paths: AgentLeasePaths.open())
+        let resumed = try await PauseSession.resume(
+            paths: AgentLeasePaths.open(),
+            expected: ProcessInfo.processInfo.environment[PauseSession.resumeSessionKey]
+        )
         stderr(resumed ? "resumed" : "no pause in progress")
     }
 }

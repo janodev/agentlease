@@ -113,8 +113,14 @@ This includes chains through several intermediate holders and courtesy edges.
 An ordinary build-slot owner still gives way to a high host waiter even when
 another unrelated build wants that slot. Outer names are conservative across
 modes. Count local sets by registry device and inode and add names inherited
-in AGENTLEASE_HELD_RESOURCES. An old record has no outer names, so assume
-it may hold anything when searching for a reason to *remove* an edge.
+in AGENTLEASE_HELD_RESOURCES. Ignore inherited names when the supplied root identifies a different
+registry. A failed progress update is retried. Treat any proper prefix of a live
+request as potentially held when looking for an escape. For legacy bridges
+only, use the record as a lookup hint for Darwin open-file inspection.
+Match an unacquired descriptor to the old request and follow only open
+resource descriptions marked FWASLOCKED in this registry. This detects a
+legacy caller's unreported earlier set. Neither a PID nor an unlocked record
+can grant precedence. No inspection takes a lock.
 
 The argument assumes cooperating clients in one registry with visible wait
 dependencies. Revisit changing snapshots on retry. An unlocked record cannot

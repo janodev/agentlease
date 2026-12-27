@@ -17,6 +17,17 @@ struct RegistryIdentity: Hashable, Sendable {
         inode = info.st_ino
     }
 
+    func inherited(in environment: [String: String]) -> Set<String> {
+        guard let names = environment[ChildEnvironment.heldResourcesKey], !names.isEmpty else { return [] }
+        var info = stat()
+        if let root = environment[AgentLeasePaths.homeEnvironmentKey], root.hasPrefix("/"),
+           stat(root, &info) == 0, info.st_dev != device || info.st_ino != inode {
+            return []
+        }
+        // Older callers may provide the names alone. Err on the side of progress.
+        return Set(names.split(separator: ",").map(String.init))
+    }
+
     func track(_ names: [String], delta: Int) {
         Self.counts.withLock { counts in
             for name in names {
@@ -48,9 +59,9 @@ private extension WaitRecord {
     }
 
     func mayDepend(on other: WaitRecord) -> Bool {
-        // Legacy records omit outer ownership. They can only remove a courtesy edge.
-        if other.id == nil { return true }
-        let prefix = other.isPause == true ? 0 : (other.currentIndex ?? 0)
+        // An unsuccessful refresh can understate progress. A legacy record
+        // alone says nothing about a prefix, so use only its kernel evidence.
+        let prefix = other.isPause == true || other.id == nil ? 0 : max(0, other.resourceLeases.count - 1)
         if resourceLeases.contains(where: { lease in
             other.outerResources?.contains(lease.resource.value) == true ||
                 other.resourceLeases.prefix(prefix).contains { $0.resource == lease.resource }
@@ -113,6 +124,12 @@ struct AdmissionQueue {
         modified = status.st_mtimespec
         scanned = now
         guard let probe, let lease = probe.record.conflict(with: request) else { return nil }
+        if nested, records.contains(where: { $0.id == nil }) {
+            let names = Set(records.flatMap { $0.resourceLeases.map(\.resource) })
+            for index in records.indices where records[index].id == nil {
+                records[index].outerResources = records[index].legacyHoldings(paths: paths, candidates: names)
+            }
+        }
         if nested, closesCycle(from: probe.record, through: records, held: Set(request.outerResources ?? [])) {
             self.probe = nil
             return nil
@@ -134,5 +151,38 @@ struct AdmissionQueue {
             }
         }
         return false
+    }
+}
+
+private extension WaitRecord {
+    /// An older caller may have entered this request with an earlier set or
+    /// inherited leases. The legacy PID is only a lookup key for open files.
+    /// No PID, descriptor flag or old JSON ever grants a place in the queue.
+    func legacyHoldings(paths: AgentLeasePaths, candidates: Set<ResourceName>) -> [String] {
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        let size = proc_pidinfo(coordinatorPID, PROC_PIDLISTFDS, 0, nil, 0)
+        guard size > 0 else { return [] }
+        var files = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / stride + 32)
+        let bytes = proc_pidinfo(coordinatorPID, PROC_PIDLISTFDS, 0, &files, Int32(files.count * stride))
+        guard bytes > 0 else { return [] }
+        let directory = paths.rootPath + "/locks/"
+        var held = Set<String>()
+        var pending = Set<String>()
+        for file in files.prefix(Int(bytes) / stride) where file.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+            var info = vnode_fdinfowithpath()
+            let count = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+            guard proc_pidfdinfo(coordinatorPID, file.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, count) == count else { continue }
+            let path = withUnsafeBytes(of: &info.pvip.vip_path) {
+                String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            guard path.hasPrefix(directory) else { continue }
+            let name = String(path.dropFirst(directory.count))
+            // Darwin FWASLOCKED, also used by the viewer. Resource descriptions
+            // are closed on release, so a still-open flagged FD may block us.
+            if info.pfi.fi_openflags & 0x4000 != 0 { held.insert(name) }
+            else { pending.insert(name) }
+        }
+        guard resourceLeases.contains(where: { pending.contains($0.resource.lockFileName) }) else { return [] }
+        return candidates.filter { held.contains($0.lockFileName) }.map(\.value)
     }
 }

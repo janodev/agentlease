@@ -5,6 +5,8 @@ import Foundation
 /// resume copies that UUID to the second slot, so a late write cannot stop
 /// the next pause. Neither slot is evidence of ownership without the flock.
 public final class PauseSession: Sendable {
+    /// A UI can restrict resume to the session its button represented.
+    public static let resumeSessionKey = "AGENTLEASE_RESUME_SESSION"
     private static let name = ".pause.lock"
     private static let width = 36
     private let descriptor: Int32
@@ -77,10 +79,11 @@ public final class PauseSession: Sendable {
         return try? readToken(fd, at: 0)
     }
 
-    package static func resume(paths: AgentLeasePaths) async throws -> Bool {
+    package static func resume(paths: AgentLeasePaths, expected: String?) async throws -> Bool {
         let fd = try openControl(paths)
         defer { _ = close(fd) }
         guard hasExclusiveLock(fd), let active = try readToken(fd, at: 0) else { return false }
+        if let expected, expected != active { return false }
         try writeToken(active, to: fd, at: off_t(width))
         let deadline = ContinuousClock.now + .seconds(5)
         while hasExclusiveLock(fd), try readToken(fd, at: 0) == active {
@@ -136,9 +139,8 @@ public final class PauseSession: Sendable {
             guard let first = busy.first else { break }
             if busy != previous {
                 request.currentIndex = first
-                wait.update(request)
+                if wait.update(request) { previous = busy }
                 report("still waiting for " + busy.map { leases[$0].resource.value }.joined(separator: ", "))
-                previous = busy
             }
             try await Task.sleep(for: .milliseconds(75))
         }
