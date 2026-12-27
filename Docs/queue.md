@@ -1,15 +1,15 @@
 ---
 type: Architecture
 title: Queue admission
-description: Live wait records, priority, progress and compatibility.
+description: Live wait records, priority, progress and pause.
 tags: [agentlease, queue, flock]
 ---
 
 # Admission
 
 Before trying its first flock, and on every retry of that first lock, a
-request compares its whole set with live waiters. Order by pause, high,
-normal, then monotonic start tick and UUID. A higher class reserves every
+request compares its whole set with live waiters. Order by pause, Run Next,
+high, normal, then monotonic start tick and UUID. A higher class reserves every
 requested resource. Within a class only the earlier request's current
 (first unacquired) resource counts. Conflict requires the same name and
 at least one exclusive mode. Immediate failures publish nothing. Sleep and
@@ -17,19 +17,25 @@ cancellation use the acquisition budget. Once any lock in this set is held,
 only ordinary sorted flock acquisition remains. A racing admission may win
 once. Nothing can bypass the kernel.
 
+[Run Next](run-next.md) promotes exactly one waiting request. It retains its
+base priority, ticket and deadline. Pauses always have precedence. Rebuild
+the CLI, viewer and linked clients together before enabling promotion.
+
 There is no aging or quota. Conflicting high requests can keep normal work
-waiting indefinitely. Older tools ignore the queue and silently ignore even
+waiting indefinitely. Tools predating priority ignore the queue and even
 invalid values of `AGENTLEASE_PRIORITY`. A stream of older clients can starve
 a pause or performance test. Keep policy files free of priority fields until
 all strict readers have been replaced.
 
 # Evidence
 
-Keep schema 1 with optional priority, pause flag, ticket, identity, label,
-current index and outer holdings. Bound the label to 256 UTF-8 bytes and
-apply the same 1 MiB record limit on write and read. Exclusively flock a
-private close-on-exec temporary descriptor before atomic rename. Replace on
-progress with another locked inode under the same name. Read and check the
+Schema 2 wait records require an `isPromoted` flag and include the base
+priority, pause flag, ticket, identity, label, current index and outer
+holdings. Only locked schema 2 records can participate in this queue.
+Bound the label to 256 UTF-8 bytes and apply the same 1 MiB record limit
+on write and read. Exclusively flock a private close-on-exec temporary
+descriptor before atomic rename. Replace on progress with another locked
+inode under the same name. Read and check the
 same descriptor with `F_GETLK`. Never acquire a probe lock.
 
 A stopped coordinator keeps its record lock but loses precedence until

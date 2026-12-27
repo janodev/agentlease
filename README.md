@@ -176,15 +176,34 @@ AgentLease never opens or changes a Beads database.
 
 ## Who goes next
 
-High priority reserves the whole request against normal work. Among equals,
-the oldest waiter gets precedence on its first unacquired resource. Shared
-readers remain compatible. Running commands finish. A stream of conflicting
-high requests can keep normal work waiting indefinitely.
+Use **Run Next** to move an already waiting request ahead of high-priority
+work. List the current waits and copy the full UUID from the first column.
 
-**Rebuild every participating tool and adapter.** Older versions silently
-ignore `AGENTLEASE_PRIORITY`, even an invalid value, and never yield to the
-queue. A stream of old clients can keep a pause or performance test waiting
-indefinitely. All versions still respect a conflicting kernel lock once held.
+~~~sh
+agentlease queue
+agentlease promote "$wait_id"   # Set wait_id to the UUID shown by queue
+agentlease queue --json
+~~~
+
+Both commands use `AGENTLEASE_HOME`. If a separate host registry is configured,
+use its `AGENTLEASE_COMPILE_HOME` value as `AGENTLEASE_HOME` here. The viewer
+also offers **Run Next** when you right-click a waiting task.
+
+The order is **Pause → Run Next → high → normal**. Within each group the
+original waiting time decides. A higher group reserves its whole request.
+Among equals, only the earlier waiter's first unacquired resource counts.
+Shared readers remain compatible. Holders finish and partial acquisitions
+continue. A steady stream of higher-ranked work can starve lower ranks.
+
+Promotion keeps the same ticket and deadline and applies to one acquisition.
+Promoting a build does not promote its later test phase. A repeated promotion
+of the same live, runnable wait succeeds without changing its place. A stale
+UUID cannot affect another wait. See [Run Next](Docs/run-next.md).
+
+**Rebuild every participating tool and adapter together.** Run Next requires
+schema 2 wait records throughout. Tools predating priorities silently
+ignore even invalid `AGENTLEASE_PRIORITY` values and can keep a pause or
+performance test waiting indefinitely. All versions still respect held locks.
 
 **Take every other lock before `host:test`.** This includes UI locks and
 leases in another registry. Never wait for one while holding `host:test`.
@@ -316,6 +335,7 @@ coordination and rollout contract.
 | Child or relayed signal | `128 + signal` for `run`; native signal death for `exec` |
 | Command not found | 127 |
 | Command not executable | 126 |
+| Promotion target is gone, stopped or a pause | 1 |
 | Usage error | 64 |
 | Acquisition timeout | 75 |
 | AgentLease setup or required publication failure | 70 |

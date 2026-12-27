@@ -9,6 +9,8 @@ struct AgentLeaseCommand: AsyncParsableCommand {
             CleanupCommand.self,
             ExecCommand.self,
             PauseCommand.self,
+            PromoteCommand.self,
+            QueueCommand.self,
             ResumeCommand.self,
             RunCommand.self,
             StatusCommand.self,

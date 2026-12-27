@@ -97,7 +97,14 @@ sleep up to 25 ms and courtesy retries up to 75 ms. A zero budget checks both
 once and never publishes. A failed publication loses precedence, never exclusion.
 
 Consider a stable wait cycle. If every edge means “give way”, each edge goes
-to a strictly better priority, ticket or UUID. That cannot return to its start.
+to a strictly better rank, ticket or UUID. That cannot return to its start.
+A waiter can move to [Run Next](run-next.md) once. A successful promotion
+publishes the new rank on a fresh locked inode before the waiter uses it.
+It discards the old admission decision, including cached cycle escapes, and
+repeats the search with the same outer holdings and deadline. A rank change
+cannot introduce a stable cycle. Once published, all new comparisons use
+the same strict order, including comparisons made while following edges.
+
 A kernel edge must therefore enter a holder. Partial sets never give way and
 within one set kernel waits strictly increase in resource-name order. A mixed
 cycle must include a task giving way while it holds a resource from outside
@@ -112,7 +119,13 @@ reachable request names an outer resource of ours, try the kernel directly.
 This includes chains through several intermediate holders and courtesy edges.
 An ordinary build-slot owner still gives way to a high host waiter even when
 another unrelated build wants that slot. Outer names are conservative across
-modes. Treat any proper prefix of a live request as potentially held. Retry
+modes. Treat a reported prefix as held. A later acquisition in the same set may
+have succeeded without a published progress update. For these additional
+possible prefix resources, inspect that process's open files once per search.
+A still-pending descriptor and no held descriptor for the same registry
+and lock file rule out the edge for this scan. If the evidence is missing,
+keep the possible edge. This prevents a second waiter for the same busy
+resource from creating a false path back to an unrelated slot owner. Retry
 failed progress updates and refresh outer holdings on **every** retry, even
 after taking the first lease. A second request in the same process can add
 or release an outer lease while this request holds a prefix.
@@ -125,7 +138,7 @@ the inherited exclusive guard. `ChildEnvironment.build` also passes
 `AGENTLEASE_OUTER_RESOURCES`, a bounded map of registry identities to
 outer names. A filtered child environment can preserve these dependencies
 with `ChildEnvironment.addingOuterLeases(from:to:)`. A change of home alone
-cannot move a set to another registry. A legacy parent that changes the run
+cannot move a set to another registry. A parent that changes the run
 ID or marker contributes its new names in addition to the earlier scopes.
 
 Before opening a request's files, inspect this process's existing resource
@@ -133,10 +146,8 @@ descriptors. Match each filename to the target registry by device and inode.
 On Darwin the `FWASLOCKED` flag on an open file description indicates a
 possible holding. Recheck those descriptors on retry. Publish their filenames
 too, so a child missing its environment can act as an intermediate holder
-even for shared leases with no owner metadata. For an older wait record, use
-its PID only to inspect open files. Require a matching pending descriptor
-before following the process's flagged holdings. Neither a PID nor an
-unlocked record can grant precedence. No inspection takes a lock.
+even for shared leases with no owner metadata. Only locked schema 2 waits
+can establish dependencies. No inspection takes a lock.
 
 A record lock survives SIGSTOP. Check `PROC_PIDTBSDINFO` for a stopped
 coordinator before giving way, including on cached probes. Check skipped

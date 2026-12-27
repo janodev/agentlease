@@ -203,12 +203,18 @@ public final class LeaseSet: Sendable {
                     // dependency chain when another set in this process changes.
                     request.outerResources = registry.held.union(inherited).sorted()
                     request.outerLockFiles = openFiles.stillHeld(in: paths)
+                    request.currentIndex = acquiredCount
+                    if let promoted = wait?.promoteIfRequested(request) {
+                        request = promoted
+                        published = promoted
+                        queue = AdmissionQueue()
+                    }
                     if acquiredCount == 0 {
                         blocker = queue.blocker(for: request, paths: paths)
-                        try Task.checkCancellation()
-                        if deadline.expiredBeforeAttempt(attempts: attempts) {
-                            throw LeaseSetError.timedOut(blocker?.lease.resource.value ?? waitingFor.resource.value)
-                        }
+                    }
+                    try Task.checkCancellation()
+                    if deadline.expiredBeforeAttempt(attempts: attempts) {
+                        throw LeaseSetError.timedOut(blocker?.lease.resource.value ?? waitingFor.resource.value)
                     }
                     attempts += 1
                     if try blocker == nil && lock.tryAcquire() {
@@ -237,7 +243,6 @@ public final class LeaseSet: Sendable {
                     guard let delay = deadline.pollingDelay(yielding: blocker != nil) else {
                         throw LeaseSetError.timedOut(contested.resource.value)
                     }
-                    request.currentIndex = acquiredCount
                     if wait == nil {
                         request.label = initialMetadata(contested).label.map {
                             AgentLeaseFailure.bounded($0, maximumUTF8Bytes: 256)

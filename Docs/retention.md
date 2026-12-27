@@ -70,9 +70,11 @@ still validates the file, checks age and run ID protection, takes an independent
 exclusive flock and verifies the inode before removal. Preview and execution
 report `abandonedRunWrite`. Other unexpected files still produce errors.
 
-During cleanup, wait records need neither an age nor a probe. A process that waits holds a shared
-registry claim, so under the exclusive one every record left belongs to a process
-that was killed. Cleanup removes them all, and reports them as `waitRecord`.
+During cleanup, wait records and `.<UUID>.next` promotion requests need
+neither an age nor a probe. Waiters and promotion commands both hold shared
+registry claims. Under the exclusive claim, cleanup removes safe abandoned
+entries from `waits` and reports them as `waitRecord`. An unlocked request
+left by a killed command cannot trigger [Run Next](run-next.md).
 
 The root files `.pause.lock` and `.pause.ready` are permanent, like
 `.registry.lock`. A stale token grants no authority. Cleanup leaves both

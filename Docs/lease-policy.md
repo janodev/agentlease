@@ -66,11 +66,15 @@ The run and exec option --priority overrides AGENTLEASE_PRIORITY, which
 overrides the kind. Both accept exactly normal or high. An invalid selected
 value is an error. Direct callers get the kind priority on ResourceSet and
 LeaseSet.acquire applies the environment unless explicitly overridden.
-Only rebuilt tools honor this variable. Older tools silently ignore even an
+Tools predating priority silently ignore this variable, even with an
 invalid value. They also ignore queue precedence, so a continuous stream of
 older tools can starve a pause or performance test. High priority has no
 quota or aging rule. Conflicting high requests can starve normal work.
 
+[Run Next](run-next.md) can promote a live wait above high priority. Only
+`agentlease promote <wait-id>` requests it. Policy values stay normal or high.
+Promotion ends with the acquisition, even if the command starts another phase.
+
 Pause takes the union of all configured names exclusively, including shared
-names, ahead of both priorities. It reads the policy once. Do not change
-the policy while paused. See [queue admission](queue.md).
+names, ahead of Run Next and both configured priorities. It reads the policy
+once. Do not change the policy while paused. See [queue admission](queue.md).

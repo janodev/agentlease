@@ -322,14 +322,8 @@ struct QueueTests {
         outer.release()
         for p in [first, second, child] { try await result(p) }
     }
-    @Test("Current readers preserve the old schema and close queue descriptors on exec")
+    @Test("Publish a versioned promotion flag and close queue descriptors on exec")
     func queueDescriptors() async throws {
-        struct LegacyWait: Decodable {
-            let schemaVersion: Int
-            let coordinatorPID: Int32
-            let resourceLeases: [ResourceLease]
-            let startedAt: String
-        }
         let f = try CLIFixture()
         defer { f.remove() }
         let owner = try await hold(f, ["--resource", "a"])
@@ -344,11 +338,10 @@ struct QueueTests {
         while live(f).count != 2, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
         let record = try #require(live(f).first)
         let file = URL(filePath: paths.rootPath + "/waits/" + (try #require(record.id)) + ".json")
-        let legacy = try JSONDecoder().decode(LegacyWait.self, from: Data(contentsOf: file))
-        #expect(legacy.schemaVersion == 1)
-        #expect(legacy.coordinatorPID == getpid())
-        #expect(legacy.resourceLeases == record.resourceLeases)
-        #expect(legacy.startedAt == record.startedAt)
+        let wire = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(wire["schemaVersion"] as? Int == 2)
+        #expect(wire["isPromoted"] as? Bool == false)
+        #expect(record.coordinatorPID == getpid())
         var descriptors: [Int32] = []
         for fd in 3..<min(4096, getdtablesize()) {
             var bytes = [CChar](repeating: 0, count: Int(PATH_MAX))
@@ -377,8 +370,8 @@ struct QueueTests {
         _ = try? await second.value
     }
 
-    @Test("A different inherited registry and a leftover old wait cannot bypass high work")
-    func registryAndLegacyIsolation() async throws {
+    @Test("A different inherited registry and an unlocked wait cannot bypass high work")
+    func registryAndUnlockedIsolation() async throws {
         let f = try CLIFixture()
         defer { f.remove() }
         let other = try CLIFixture()
@@ -393,10 +386,10 @@ struct QueueTests {
         try await waiting(high, in: f)
         let slot = try await acquire("slot", paths: paths)
         defer { slot.release() }
-        let legacy = WaitRecord(coordinatorPID: getpid(), resourceLeases: try ResourceSet(["a", "slot"]).leases,
-                                startedAt: RunRecord.timestamp())
+        let unlocked = WaitRecord(coordinatorPID: getpid(), resourceLeases: try ResourceSet(["a", "slot"]).leases,
+                                  startedAt: RunRecord.timestamp())
         let old = URL(filePath: paths.rootPath + "/waits/" + UUID().uuidString + ".json")
-        try JSONEncoder().encode(legacy).write(to: old)
+        try JSONEncoder().encode(unlocked).write(to: old)
         try #require(chmod(old.path, 0o600) == 0)
         let environment = [AgentLeasePaths.homeEnvironmentKey: other.stateRoot.path, ChildEnvironment.heldResourcesKey: "a"]
         await #expect(throws: LeaseSetError.timedOut("z")) {

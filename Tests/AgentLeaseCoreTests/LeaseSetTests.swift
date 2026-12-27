@@ -273,7 +273,7 @@ struct LeaseSetTests {
         }
         defer { task.cancel() }
         let record = try await fixture.waitForWaitRecord()
-        #expect(record.schemaVersion == 1)
+        #expect(record.schemaVersion == 2)
         #expect(record.coordinatorPID == getpid())
         #expect(record.resourceLeases == resources.leases)
         let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
