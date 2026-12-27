@@ -114,7 +114,20 @@ dedicated spike suite described in
 
 # Queue checks
 
-Run make test for process ordering, nested ownership, cancellation and pause.
+Run `make test` for process ordering, nested ownership, cancellation and pause.
+
+| Regression | Process checks in `QueueTests` |
+| --- | --- |
+| Stopped and continued waiters, cached probes and retained kernel locks | `stoppedWaiter`, `continuedPredecessor`, `stoppedBridge`, `stoppedOwner` |
+| Filtered or replaced environments, direct handoff, mixed versions and registry identity | `childHoldings`, `execThenSecondSet`, `legacyHandoff`, `foreignHandoff` |
+| An inherited descriptor or a later set in the middle of a cycle | `inheritedBridge`, `newlyHeldSet` |
+| Startup after a crash, delayed cancellation and a stopped quiet pause | `pauseBeginning`, `staleResume` |
+| Oversized labels from library clients | `largeLabel` |
+
+The startup test holds the real control flock across a simulated publication
+gap. The delayed writer test overwrites the cancellation slot while a real
+pause is stopped. Both drive the production `resume` executable.
+
 The following checks use separate temporary registries. Supply paths to a
 binary built at 06ba688 and one built from this checkout.
 
@@ -127,6 +140,8 @@ python3 Scripts/check-pause-race.py "$new"
 python3 Scripts/stress-queue.py "$new" 240
 python3 Scripts/wait-cpu.py "$old" 30
 python3 Scripts/wait-cpu.py "$new" 30
+python3 Scripts/wait-cpu.py "$new" 2 --slots
+python3 Scripts/wait-cpu.py "$new" 2 --cycle
 ~~~
 
 The stress driver drains finite batches so high arrivals cannot mask a stuck
@@ -134,3 +149,7 @@ normal request. Each admitted child takes independent nonblocking shadow locks
 for its declared modes. After every batch the driver probes every resource and
 verifies exclusive cleanup removed the abandoned records and idle files. The
 CPU check samples aggregate user and system time of 20 settled waiters only.
+Use `--slots` for 20 separate outer leases or `--cycle` to add a high request
+for all those slots and the busy host resource. Both use the five-second
+test helper beside the binary, so use a short sample. Neither the resource
+owner nor the extra high request contributes to the measured CPU time.

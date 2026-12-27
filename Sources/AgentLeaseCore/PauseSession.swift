@@ -8,11 +8,15 @@ public final class PauseSession: Sendable {
     /// A UI can restrict resume to the session its button represented.
     public static let resumeSessionKey = "AGENTLEASE_RESUME_SESSION"
     private static let name = ".pause.lock"
+    // Only the elected owner may publish readiness. A stopped duplicate
+    // cannot hide an existing session, and a crash drops both locks.
+    private static let readyName = ".pause.ready"
     private static let width = 36
     private let descriptor: Int32
+    private let readiness: Int32
     private let token: String
 
-    private static func openControl(_ paths: AgentLeasePaths) throws -> Int32 {
+    private static func openControl(_ paths: AgentLeasePaths, name: String) throws -> Int32 {
         let root = paths.rootDirectoryDescriptor
         let flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
         var fd = openat(root, name, flags | O_CREAT | O_EXCL, 0o600)
@@ -31,9 +35,9 @@ public final class PauseSession: Sendable {
         }
     }
 
-    private static func failure(_ operation: String) -> AgentLeaseFailure {
-        AgentLeaseFailure(kind: .stateIO, operation: operation, errorNumber: errno,
-                          message: AgentLeaseFailure.systemMessage(for: errno))
+    private static func failure(_ operation: String, code: Int32 = errno) -> AgentLeaseFailure {
+        AgentLeaseFailure(kind: .stateIO, operation: operation, errorNumber: code,
+                          message: AgentLeaseFailure.systemMessage(for: code))
     }
 
     private static func readToken(_ fd: Int32, at offset: off_t) throws -> String? {
@@ -50,17 +54,27 @@ public final class PauseSession: Sendable {
         }
     }
 
-    package init?(paths: AgentLeasePaths) throws {
-        let fd = try Self.openControl(paths)
+    private static func claim(_ paths: AgentLeasePaths, name: String) throws -> Int32? {
+        let fd = try openControl(paths, name: name)
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             let code = errno
             _ = close(fd)
             if code == EWOULDBLOCK { return nil }
-            throw Self.failure("lock pause control")
+            throw Self.failure("lock pause control", code: code)
         }
+        return fd
+    }
+
+    package init?(paths: AgentLeasePaths) throws {
+        guard let fd = try Self.claim(paths, name: Self.name) else { return nil }
         token = UUID().uuidString
         do {
+            guard ftruncate(fd, 0) == 0 else { throw Self.failure("reset pause control") }
             try Self.writeToken(token, to: fd, at: 0)
+            guard let ready = try Self.claim(paths, name: Self.readyName) else {
+                throw Self.failure("publish pause session", code: EWOULDBLOCK)
+            }
+            readiness = ready
         } catch {
             _ = close(fd)
             throw error
@@ -68,31 +82,64 @@ public final class PauseSession: Sendable {
         descriptor = fd
     }
 
-    deinit { _ = close(descriptor) }
+    deinit {
+        _ = close(readiness)
+        _ = ftruncate(descriptor, 0)
+        _ = close(descriptor)
+    }
 
-    /// The viewer only probes the control inode. The UUID is also the pause run ID.
+    /// Check publication between two reads. If a replacement finished
+    /// starting after the first read, its token must differ.
+    private static func publishedID(_ fd: Int32, ready: Int32) throws -> String? {
+        guard hasExclusiveLock(fd), let id = try readToken(fd, at: 0),
+              UUID(uuidString: id) != nil, hasExclusiveLock(ready),
+              try readToken(fd, at: 0) == id, hasExclusiveLock(fd) else { return nil }
+        return id
+    }
+
+    /// The viewer probes both inodes read-only. The UUID is also the pause run ID.
     public static func activeID(stateRoot: String) -> String? {
-        let fd = open(stateRoot + "/" + name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        let flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
+        let fd = open(stateRoot + "/" + name, flags)
         guard fd >= 0 else { return nil }
         defer { _ = close(fd) }
-        guard hasExclusiveLock(fd) else { return nil }
-        return try? readToken(fd, at: 0)
+        let ready = open(stateRoot + "/" + readyName, flags)
+        guard ready >= 0 else { return nil }
+        defer { _ = close(ready) }
+        return try? publishedID(fd, ready: ready)
     }
 
     package static func resume(paths: AgentLeasePaths, expected: String?) async throws -> Bool {
-        let fd = try openControl(paths)
+        let ready = try openControl(paths, name: readyName)
+        defer { _ = close(ready) }
+        let fd = try openControl(paths, name: name)
         defer { _ = close(fd) }
-        guard hasExclusiveLock(fd), let active = try readToken(fd, at: 0) else { return false }
-        if let expected, expected != active { return false }
-        try writeToken(active, to: fd, at: off_t(width))
         let deadline = ContinuousClock.now + .seconds(5)
-        while hasExclusiveLock(fd), try readToken(fd, at: 0) == active {
+        var requested: String?
+        while true {
+            try Task.checkCancellation()
+            if requested == nil {
+                if let active = try publishedID(fd, ready: ready) {
+                    if let expected, expected != active { return false }
+                    requested = active
+                } else if !hasExclusiveLock(fd) {
+                    return false
+                }
+            }
+            if let requested {
+                guard hasExclusiveLock(fd), try readToken(fd, at: 0) == requested else { return true }
+                // A slow writer from an older session may still overwrite
+                // this slot. Repair it, never retarget a newer session.
+                if try readToken(fd, at: off_t(width)) != requested {
+                    try writeToken(requested, to: fd, at: off_t(width))
+                }
+            }
             guard ContinuousClock.now < deadline else {
-                throw AgentLeaseFailure(kind: .stateIO, operation: "resume", message: "pause has not yet released its leases")
+                throw AgentLeaseFailure(kind: .stateIO, operation: "resume",
+                                        message: "pause has not yet released its leases (use fg to continue a stopped pause)")
             }
             try await Task.sleep(for: .milliseconds(25))
         }
-        return true
     }
 
     package func awaitResume() async throws {

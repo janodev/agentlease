@@ -81,6 +81,8 @@ enum AgentLeaseSpikeHelper {
                 throw HelperError.invalidArguments
             }
             try verifyLeaseManifest(outputPath: arguments[1])
+        case "relay-lease":
+            try await relayLease(arguments: Array(arguments.dropFirst()))
         case "probe-lease":
             try await probeLease(arguments: Array(arguments.dropFirst()))
         case "prepare-state":
@@ -327,6 +329,30 @@ enum AgentLeaseSpikeHelper {
             _ = umask(0o777)
         }
         _ = try AgentLeasePaths.open(selectedRoot: arguments[0])
+    }
+
+    /// The caller entered via exec with a first lease. Only the second
+    /// descriptor and environment are explicitly passed to the grandchild.
+    private static func relayLease(arguments: [String]) async throws {
+        guard arguments.count == 3 else { throw HelperError.invalidArguments }
+        let paths = try AgentLeasePaths.open(selectedRoot: arguments[0])
+        let resources = try ResourceSet(["b"])
+        let second = try await LeaseSet.acquire(resources, paths: paths, waitSeconds: 2) { lease in
+            LockMetadata(resourceName: lease.resource.value, leaseMode: lease.mode, runID: "relay",
+                         coordinatorPID: getpid(), childPID: nil, mode: .run, state: .acquired,
+                         label: nil, bead: nil, acquiredAt: RunRecord.timestamp())
+        }
+        defer { second.release() }
+        let environment = ChildEnvironment.build(stateRoot: paths.rootPath, runID: "relay", resources: resources, bead: nil)
+        guard environment[ChildEnvironment.heldResourcesKey] == "b" else { throw HelperError.invalidArguments }
+        try "ready".write(toFile: arguments[1], atomically: true, encoding: .utf8)
+        try await waitForFile(at: arguments[2])
+        let helper = CommandLine.arguments[0]
+        let result = try await SupervisedSubprocess.run(
+            executablePath: helper, arguments: [helper, "probe-lease", paths.rootPath, "z"],
+            environment: environment, inheritedDescriptors: second.inheritedDescriptors
+        )
+        guard result.termination == .exited(0) else { Darwin.exit(75) }
     }
 
     private static func probeLease(arguments: [String]) async throws {

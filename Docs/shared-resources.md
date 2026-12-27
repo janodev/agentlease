@@ -70,6 +70,13 @@ close-on-exec only on those descriptors before replacement. The manifest lets a
 trusted child verify and transfer the exact inherited descriptors; it does not
 grant ownership and is not a substitute for the open file descriptions.
 
+The separate `AGENTLEASE_OUTER_RESOURCES` hint preserves earlier dependencies
+by registry, including local sets held when the environment was built.
+It is omitted if the encoded handoff exceeds 65,536 bytes. Preserve the open
+descriptors through child launch. A process can recover a dependency from
+these files even if the environment was filtered. See the [cycle
+argument](locking-core.md) for visibility limits.
+
 For a protected child that must establish one inherited exclusive resource
 before continuing, the hidden `verify-inherited-exclusive --resource <name>`
 command validates an exact one-lease manifest, held-resource binding, canonical

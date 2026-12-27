@@ -66,6 +66,10 @@ The run and exec option --priority overrides AGENTLEASE_PRIORITY, which
 overrides the kind. Both accept exactly normal or high. An invalid selected
 value is an error. Direct callers get the kind priority on ResourceSet and
 LeaseSet.acquire applies the environment unless explicitly overridden.
+Only rebuilt tools honor this variable. Older tools silently ignore even an
+invalid value. They also ignore queue precedence, so a continuous stream of
+older tools can starve a pause or performance test. High priority has no
+quota or aging rule. Conflicting high requests can starve normal work.
 
 Pause takes the union of all configured names exclusively, including shared
 names, ahead of both priorities. It reads the policy once. Do not change

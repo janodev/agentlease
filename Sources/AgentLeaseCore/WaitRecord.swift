@@ -4,6 +4,7 @@ import Foundation
 /// Schema 1 readers ignore the optional queue fields. An unlocked record is diagnostic only.
 public struct WaitRecord: Codable, Equatable, Sendable {
     public static let directoryName = "waits"
+    static let maximumBytes = 1_048_576
 
     public let schemaVersion: Int
     public let coordinatorPID: Int32
@@ -16,6 +17,9 @@ public struct WaitRecord: Codable, Equatable, Sendable {
     public internal(set) var label: String?
     public internal(set) var currentIndex: Int?
     public internal(set) var outerResources: [String]?
+    // Inherited descriptors may outlive their manifest. Shared holders
+    // leave no name in metadata, so compare the lock filenames directly.
+    var outerLockFiles: [String]?
 
     public init(
         schemaVersion: Int = 1,
@@ -69,6 +73,20 @@ final class WaitProbe {
     let descriptor: Int32
     let record: WaitRecord
 
+    /// Only the record lock proves liveness. A stopped coordinator keeps
+    /// that lock but cannot take its turn until continued.
+    var canAdvance: Bool {
+        hasExclusiveLock(descriptor) && Self.isStopped(record.coordinatorPID) != true
+    }
+
+    static func isStopped(_ pid: pid_t) -> Bool? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let bytes = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard bytes == size else { return nil }
+        return info.pbi_status == 4  // SSTOP
+    }
+
     init?(directory: Int32, name: String, includeLegacy: Bool = false) {
         let fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return nil }
@@ -77,7 +95,7 @@ final class WaitProbe {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
               info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o777 == 0o600,
-              (1...1_048_576).contains(info.st_size), (includeLegacy || hasExclusiveLock(fd)) else { return nil }
+              (1...off_t(WaitRecord.maximumBytes)).contains(info.st_size), (includeLegacy || hasExclusiveLock(fd)) else { return nil }
         var data = Data(count: Int(info.st_size))
         guard data.withUnsafeMutableBytes({ read(fd, $0.baseAddress, $0.count) }) == info.st_size,
               let record = try? JSONDecoder().decode(WaitRecord.self, from: data),
@@ -113,7 +131,7 @@ final class PublishedWait {
 
     @discardableResult
     func update(_ record: WaitRecord) -> Bool {
-        guard let data = try? JSONEncoder().encode(record) else { return false }
+        guard let data = try? JSONEncoder().encode(record), data.count <= WaitRecord.maximumBytes else { return false }
         let temporary = ".\(name).tmp"
         let fd = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return false }

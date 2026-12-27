@@ -50,10 +50,17 @@ The Swift package declares `// swift-tools-version: 6.4` and `.macOS(.v27)`.
 
 ## Install
 
-Just ask your coding agent to install AgentLease from this repository. It can
-handle the steps below for you.
+**Upgrading a build host?** Some adapters include the digest of the installed
+`agentlease` binary in their build identity. Replacing it during a session can
+make the result inconclusive. A new digest starts those caches empty. Allow
+disk space for the new build products alongside the old ones.
 
-Build a release binary and copy it to a directory on `PATH`:
+Build the release once. Stop scheduling work and let all affected sessions
+finish before replacing the executable. Rebuild and install AgentBuild and all
+linked adapters in the same maintenance window, then update the viewer and
+restart scheduling. Leave `policy.json` unchanged throughout.
+
+To build and copy the executable to a directory on `PATH`, run
 
 ```sh
 swift build -c release
@@ -171,8 +178,19 @@ AgentLease never opens or changes a Beads database.
 
 High priority reserves the whole request against normal work. Among equals,
 the oldest waiter gets precedence on its first unacquired resource. Shared
-readers remain compatible. Running commands finish. The kernel still decides
-ownership, so a racing or older client can occasionally get ahead.
+readers remain compatible. Running commands finish. A stream of conflicting
+high requests can keep normal work waiting indefinitely.
+
+**Rebuild every participating tool and adapter.** Older versions silently
+ignore `AGENTLEASE_PRIORITY`, even an invalid value, and never yield to the
+queue. A stream of old clients can keep a pause or performance test waiting
+indefinitely. All versions still respect a conflicting kernel lock once held.
+
+**Take every other lock before `host:test`.** This includes UI locks and
+leases in another registry. Never wait for one while holding `host:test`.
+A queued exclusive request can block a later shared test even when the kernel
+would allow it. The cycle search cannot see external waits or tools that
+publish no wait record.
 
 ~~~sh
 agentlease run --priority high --kind compile -- swift build
@@ -190,7 +208,10 @@ entire file if any kind contains that key.
 Pause goes first and holds every resource named by the selected registry's
 policy exclusively until Ctrl-C, SIGTERM, resume or process exit. It prints
 what is still busy. It cannot stop unrelated commands, private resources outside
-the policy, or work on another registry. See [queue admission](Docs/queue.md).
+the policy, or work on another registry. A stopped waiter gives up its turn
+until continued. A stopped holder keeps its actual locks, including a quiet
+pause. If Resume times out, continue the stopped job with `fg` in its original
+shell so it can process the request. See [queue admission](Docs/queue.md).
 
 ## Ownership and recovery
 
@@ -219,6 +240,9 @@ and may not contain C0 or C1 control scalars. AgentLease removes any inherited
 value before acquisition and overwrites it with the current manifest after the
 complete set is owned. `AGENTLEASE_HELD_RESOURCES` remains the nested-execution
 guard and contains the same sorted names without mode information.
+`AGENTLEASE_OUTER_RESOURCES` separately carries registry-scoped hints about
+earlier sets for [cycle detection](Docs/locking-core.md). Only the open file
+descriptions retain ownership.
 
 This inheritance is intentional crash safety. If a `run` coordinator receives
 `SIGKILL`, a surviving child still prevents another owner from entering, while

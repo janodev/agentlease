@@ -6,21 +6,21 @@ import Testing
 @Suite("Queue admission", .serialized)
 struct QueueTests {
     // Foundation waitUntilExit pumps a run loop, which can stall a cooperative test executor.
-    private func terminate(_ process: Process) {
+    func terminate(_ process: Process) {
         guard process.isRunning else { return }
         _ = kill(process.processIdentifier, SIGKILL)
         let end = ContinuousClock.now + .seconds(1)
         while process.isRunning && ContinuousClock.now < end { usleep(1_000) }
     }
 
-    private func live(_ fixture: CLIFixture) -> [WaitRecord] {
+    func live(_ fixture: CLIFixture) -> [WaitRecord] {
         let directory = fixture.stateRoot.appendingPathComponent(WaitRecord.directoryName)
         let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         return (files ?? []).compactMap { WaitRecord.live(at: $0.path) }
     }
 
     @discardableResult
-    private func waiting(_ child: CLIProcess, in fixture: CLIFixture, index: Int = 0) async throws -> WaitRecord {
+    func waiting(_ child: CLIProcess, in fixture: CLIFixture, index: Int = 0) async throws -> WaitRecord {
         let end = ContinuousClock.now + .seconds(4)
         while ContinuousClock.now < end, child.process.isRunning {
             if let record = live(fixture).first(where: {
@@ -31,13 +31,13 @@ struct QueueTests {
         throw CLITestError.markerTimeout("waiter \(child.process.processIdentifier) at \(index)")
     }
 
-    private func result(_ child: CLIProcess, _ code: Int32 = 0, timeout: Duration = .seconds(5)) async throws {
+    func result(_ child: CLIProcess, _ code: Int32 = 0, timeout: Duration = .seconds(5)) async throws {
         defer { terminate(child.process) }
         try await waitForProcessExit(child.process, timeout: timeout)
         #expect(child.process.terminationStatus == code, "\(child.errorText())")
     }
 
-    private func hold(_ fixture: CLIFixture, _ args: [String]) async throws -> CLIProcess {
+    func hold(_ fixture: CLIFixture, _ args: [String]) async throws -> CLIProcess {
         let marker = fixture.parent.appendingPathComponent("ready")
         let child = try fixture.agentLease(["exec"] + args + [
             "--", "/bin/sh", "-c", "touch \"$1\"; while [ ! -f \"$2\" ]; do sleep .03; done",
@@ -168,7 +168,7 @@ struct QueueTests {
         for child in [owner, partial, high] { try await result(child) }
     }
 
-    private func acquire(_ resource: String, paths: AgentLeasePaths, seconds: Double = 2, environment: [String: String] = [:]) async throws -> LeaseSet {
+    func acquire(_ resource: String, paths: AgentLeasePaths, seconds: Double = 2, environment: [String: String] = [:]) async throws -> LeaseSet {
         try await LeaseSet.acquire(ResourceSet([resource]), paths: paths, waitSeconds: seconds, environment: environment) { lease in
             LockMetadata(resourceName: lease.resource.value, leaseMode: lease.mode, runID: "test",
                          coordinatorPID: getpid(), childPID: nil, mode: .run, state: .acquired,

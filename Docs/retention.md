@@ -67,6 +67,10 @@ During cleanup, wait records need neither an age nor a probe. A process that wai
 registry claim, so under the exclusive one every record left belongs to a process
 that was killed. Cleanup removes them all, and reports them as `waitRecord`.
 
+The root files `.pause.lock` and `.pause.ready` are permanent, like
+`.registry.lock`. A stale token grants no authority. Cleanup leaves both
+control files in place.
+
 Explicit protections preserve selected lock inodes or diagnostic run records.
 They are useful for idle descriptor handoffs and saved evidence that still
 refers to a persistent path. A protected lock does not automatically preserve

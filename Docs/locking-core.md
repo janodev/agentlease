@@ -112,21 +112,54 @@ reachable request names an outer resource of ours, try the kernel directly.
 This includes chains through several intermediate holders and courtesy edges.
 An ordinary build-slot owner still gives way to a high host waiter even when
 another unrelated build wants that slot. Outer names are conservative across
-modes. Count local sets by registry device and inode and add names inherited
-in AGENTLEASE_HELD_RESOURCES. Ignore inherited names when the supplied root identifies a different
-registry. A failed progress update is retried. Treat any proper prefix of a live
-request as potentially held when looking for an escape. For legacy bridges
-only, use the record as a lookup hint for Darwin open-file inspection.
-Match an unacquired descriptor to the old request and follow only open
-resource descriptions marked FWASLOCKED in this registry. This detects a
-legacy caller's unreported earlier set. Neither a PID nor an unlocked record
-can grant precedence. No inspection takes a lock.
+modes. Treat any proper prefix of a live request as potentially held. Retry
+failed progress updates and refresh outer holdings on **every** retry, even
+after taking the first lease. A second request in the same process can add
+or release an outer lease while this request holds a prefix.
+
+## Visibility across processes
+
+Count completed local sets by registry device and inode. Keep the immediate
+`AGENTLEASE_HELD_RESOURCES` marker and descriptor manifest unchanged for
+the inherited exclusive guard. `ChildEnvironment.build` also passes
+`AGENTLEASE_OUTER_RESOURCES`, a bounded map of registry identities to
+outer names. A filtered child environment can preserve these dependencies
+with `ChildEnvironment.addingOuterLeases(from:to:)`. A change of home alone
+cannot move a set to another registry. A legacy parent that changes the run
+ID or marker contributes its new names in addition to the earlier scopes.
+
+Before opening a request's files, inspect this process's existing resource
+descriptors. Match each filename to the target registry by device and inode.
+On Darwin the `FWASLOCKED` flag on an open file description indicates a
+possible holding. Recheck those descriptors on retry. Publish their filenames
+too, so a child missing its environment can act as an intermediate holder
+even for shared leases with no owner metadata. For an older wait record, use
+its PID only to inspect open files. Require a matching pending descriptor
+before following the process's flagged holdings. Neither a PID nor an
+unlocked record can grant precedence. No inspection takes a lock.
+
+A record lock survives SIGSTOP. Check `PROC_PIDTBSDINFO` for a stopped
+coordinator before giving way, including on cached probes. Check skipped
+coordinators again on retry because SIGCONT does not change the directory.
+Recheck the processes visited during a cycle escape on every retry. A change
+in stopped state or a failed process lookup invalidates the cached escape.
+A continued waiter keeps its original ticket. Only the record lock proves
+liveness. A stopped holder keeps all its kernel leases.
+
+## Limits and lock order
 
 The argument assumes cooperating clients in one registry with visible wait
-dependencies. Revisit changing snapshots on retry. An unlocked record cannot
-add an edge. A broken registry or a client hiding a dependency can defeat
-scheduling. Callers must still exclude pre-existing kernel-only cycles across
-separate acquisitions, including upgrades, and cycles through unrelated
-external locks. Pause avoids adding such an inversion by dropping any partial
-set before sleeping, including when a policy names a slot that sorts after
-the host lease its holder needs to finish.
+dependencies. A tool without a wait record is invisible to the search.
+This includes failed publication. A handoff that drops both descriptors and
+dependency hints can hide a holding. Keep inherited descriptors open, and
+preserve the scoped hints when the parent will wait for its child.
+
+**Take every other lock before `host:test`. Never acquire one while holding
+`host:test`.** For example, a test holds `host:test` and wants the UI lock.
+An exclusive performance test waits for that test to finish. A later shared
+test already has the UI lock and must yield to the performance test. The UI
+wait closes a cycle the registry cannot see. The same applies to leases in
+another registry. Also avoid upgrades and kernel-only cycles between sets.
+
+Pause drops any partial set before sleeping, including when a policy names a
+slot that sorts after the host lease its holder needs to finish.

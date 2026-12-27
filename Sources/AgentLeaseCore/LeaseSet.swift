@@ -156,6 +156,9 @@ public final class LeaseSet: Sendable {
         let admission = try await RegistryGate.shared(paths: paths, waitSeconds: waitSeconds)
         defer { admission.release() }
 
+        // Snapshot before opening this request's own files. Later local
+        // acquisitions are tracked by the registry on every retry.
+        let openFiles = OpenLeaseFiles(pid: getpid(), paths: paths)
         var openedLocks: [FileLock] = []
         do {
             for lease in resources.leases {
@@ -196,8 +199,11 @@ public final class LeaseSet: Sendable {
                         throw LeaseSetError.timedOut(waitingFor.resource.value)
                     }
                     var blocker: QueueBlocker?
+                    // Even a partial request can become the middle of a
+                    // dependency chain when another set in this process changes.
+                    request.outerResources = registry.held.union(inherited).sorted()
+                    request.outerLockFiles = openFiles.stillHeld(in: paths)
                     if acquiredCount == 0 {
-                        request.outerResources = registry.held.union(inherited).sorted()
                         blocker = queue.blocker(for: request, paths: paths)
                         try Task.checkCancellation()
                         if deadline.expiredBeforeAttempt(attempts: attempts) {
@@ -233,7 +239,9 @@ public final class LeaseSet: Sendable {
                     }
                     request.currentIndex = acquiredCount
                     if wait == nil {
-                        request.label = initialMetadata(contested).label
+                        request.label = initialMetadata(contested).label.map {
+                            AgentLeaseFailure.bounded($0, maximumUTF8Bytes: 256)
+                        }
                         wait = PublishedWait(request, paths: paths)
                         if wait != nil { published = request }
                     } else if request != published, wait?.update(request) == true {

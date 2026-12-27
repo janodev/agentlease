@@ -7,7 +7,8 @@ SWIFT_JOBS ?= 2
 ifneq ($(shell command -v agentlease),)
 COMPILE = agentlease run --kind compile --label 'Compile agentlease' --
 TEST = agentlease run --kind parallel-test --label 'Test agentlease' -- env -u AGENTLEASE_BEAD_ID \
-	-u AGENTLEASE_HELD_RESOURCES -u AGENTLEASE_HOME -u AGENTLEASE_LEASE_DESCRIPTORS -u AGENTLEASE_RUN_ID -u AGENTLEASE_PRIORITY
+	-u AGENTLEASE_HELD_RESOURCES -u AGENTLEASE_OUTER_RESOURCES -u AGENTLEASE_HOME \
+	-u AGENTLEASE_LEASE_DESCRIPTORS -u AGENTLEASE_RUN_ID -u AGENTLEASE_PRIORITY
 endif
 
 build:

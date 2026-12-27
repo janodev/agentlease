@@ -16,6 +16,7 @@ public enum ChildEnvironment {
         environment[AgentLeasePaths.homeEnvironmentKey] = stateRoot
         environment[runIDKey] = runID
         environment[heldResourcesKey] = resources.environmentValue
+        RegistryIdentity.addOuterLeases(from: inherited, to: &environment, adding: (stateRoot, resources))
         environment.removeValue(forKey: InheritedLeaseManifest.environmentKey)
         if let bead {
             environment[beadIDKey] = bead
@@ -23,6 +24,16 @@ public enum ChildEnvironment {
             environment.removeValue(forKey: beadIDKey)
         }
         return environment
+    }
+
+    /// Preserve registry-scoped queue dependencies across an environment
+    /// allowlist without granting ownership or changing the descriptor manifest.
+    public static func addingOuterLeases(
+        from inherited: [String: String], to filtered: [String: String]
+    ) -> [String: String] {
+        var child = filtered
+        RegistryIdentity.addOuterLeases(from: inherited, to: &child)
+        return child
     }
 
     public static func addingLeaseDescriptorManifest(

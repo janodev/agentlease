@@ -17,39 +17,62 @@ cancellation use the acquisition budget. Once any lock in this set is held,
 only ordinary sorted flock acquisition remains. A racing admission may win
 once. Nothing can bypass the kernel.
 
+There is no aging or quota. Conflicting high requests can keep normal work
+waiting indefinitely. Older tools ignore the queue and silently ignore even
+invalid values of `AGENTLEASE_PRIORITY`. A stream of older clients can starve
+a pause or performance test. Keep policy files free of priority fields until
+all strict readers have been replaced.
+
 # Evidence
 
-Keep schema 1 and add optional rank, tick, identity, label and current index.
-Exclusively flock a private close-on-exec temporary descriptor before atomic
-rename. Replace on progress with another locked inode under the same name.
-Read and check the same descriptor with F_GETLK, never acquiring a probe
-lock. Cache immutable records between directory changes but recheck liveness
-before yielding. Remove only our own record under shared registry admission.
-Old unlocked records never confer precedence. Only exclusive registry cleanup
-removes abandoned records. Old tools still contend on exactly the same files.
-Leave lock metadata compatible. Keep policy files free of priority fields
-until all strict readers have been replaced.
+Keep schema 1 with optional priority, pause flag, ticket, identity, label,
+current index and outer holdings. Bound the label to 256 UTF-8 bytes and
+apply the same 1 MiB record limit on write and read. Exclusively flock a
+private close-on-exec temporary descriptor before atomic rename. Replace on
+progress with another locked inode under the same name. Read and check the
+same descriptor with `F_GETLK`. Never acquire a probe lock.
+
+A stopped coordinator keeps its record lock but loses precedence until
+continued. Exclude its request from the cycle search while it cannot run.
+Recheck both the lock and stopped state before yielding, including
+when using a cached probe. SIGCONT invalidates a decision to skip a stopped
+waiter even when the directory has not changed. The original ticket survives.
+Old unlocked records never confer precedence. Remove only our own record under
+shared registry admission. Only exclusive registry cleanup removes abandoned
+records.
 
 # Progress
 
 Queue edges strictly improve rank. A cycle needs a kernel dependency, hence
-a holder. A partial set never yields. A process holding earlier sets (tracked
-with registry-scoped reference counts), or inheriting names from its parent,
-normally yields too. Search from the proposed blocker through potential kernel and queue dependencies.
-If a reachable waiter needs something held locally, omit this courtesy edge.
-Recompute on retries. This cuts the
-edge even when the immediate predecessor needs nothing held locally and a
-chain of intermediate requests leads back to us. Include legacy records as
-conservative hints only for this escape. See the [progress argument](locking-core.md) for assumptions and limitations.
-Callers must still avoid intrinsic cycles between separate acquisitions,
-including upgrades and acquiring host locks in reverse order.
+a holder. A partial set never yields. A process holding earlier sets or
+inheriting leases normally yields too. Search from the proposed blocker through
+potential kernel and queue dependencies. If a reachable waiter needs something
+held locally, omit this courtesy edge. Continue to refresh outer holdings
+after taking a prefix so other processes can find paths through this waiter.
+
+The search cannot see a tool with no wait record or a wait in another lock
+system. Take all other locks, including UI locks and leases in other registries,
+before `host:test`. Never wait for them while holding it. See the [progress
+argument](locking-core.md) for descriptor checks, handoffs and examples.
 
 # Pause
 
-A single foreground coordinator owns a separate permanent control file flock
-and requests the union of the policy exclusively with internal pause rank.
-Publish a unique session token for resume, which requests cancellation of
-that session without signaling a PID. Check while acquiring and holding.
-Inspect contention with F_GETLK. If a race prevents taking the full set,
-release the prefix before sleeping. On exit close all descriptors. A dead coordinator cannot leave a live pause.
-The viewer uses kernel evidence and invokes an independent command for control.
+One coordinator holds the permanent `.pause.lock` exclusively. It clears the
+slots, writes a fresh session UUID and only then exclusively locks
+`.pause.ready`. A duplicate cannot change readiness. A reader checks readiness
+between matching reads of the UUID under the control lock. This distinguishes
+startup from a crashed session's stale token. Both descriptors are close-on-exec.
+
+Resume waits through startup. It pins the observed UUID and writes it into
+the second slot. It repairs an overwritten request until the session ends or
+the five-second deadline expires. A delayed request cannot cancel a different
+session. Normal teardown drops readiness, clears the slots and closes the
+control descriptor. A crash drops both locks. The viewer only probes the files
+and invokes an independent command for control.
+
+Pause requests the policy union exclusively at internal pause rank. It checks
+contention with `F_GETLK` and releases any prefix before sleeping if it loses
+a race. A stopped pending pause loses its turn. A stopped quiet pause still
+holds actual resource locks. Resume never signals a PID. Continue the job
+(for example with `fg` in its original shell) so it can observe a pending
+cancellation and release its locks.
