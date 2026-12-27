@@ -51,8 +51,11 @@ public final class LeaseSet: Sendable {
     }
 
     private let state: Mutex<State>
+    private let registry: RegistryIdentity
 
-    private init(locks: [FileLock], metadataWriteIssues: [MetadataWriteIssue]) {
+    private init(locks: [FileLock], metadataWriteIssues: [MetadataWriteIssue], registry: RegistryIdentity) {
+        self.registry = registry
+        registry.track(locks.map { $0.resource.value }, delta: 1)
         state = Mutex(State(locks: locks, metadataWriteIssues: metadataWriteIssues))
     }
 
@@ -96,6 +99,8 @@ public final class LeaseSet: Sendable {
         _ resources: ResourceSet,
         paths: AgentLeasePaths,
         waitSeconds: Double?,
+        priority: LeasePriority? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
         initialMetadata: @Sendable (ResourceLease) -> LockMetadata,
         onContention: @Sendable (ResourceLease, BoundedMetadataRead) -> Void = { _, _ in }
     ) async throws -> LeaseSet {
@@ -103,6 +108,8 @@ public final class LeaseSet: Sendable {
             resources,
             paths: paths,
             waitSeconds: waitSeconds,
+            priority: priority,
+            environment: environment,
             initialMetadata: initialMetadata,
             metadataWriteFailure: nil,
             onContention: onContention
@@ -131,6 +138,8 @@ public final class LeaseSet: Sendable {
         _ resources: ResourceSet,
         paths: AgentLeasePaths,
         waitSeconds: Double?,
+        priority: LeasePriority? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
         initialMetadata: @Sendable (ResourceLease) -> LockMetadata,
         metadataWriteFailure: FileLockError?,
         onContention: @Sendable (ResourceLease, BoundedMetadataRead) -> Void
@@ -139,6 +148,9 @@ public final class LeaseSet: Sendable {
            !waitSeconds.isFinite || waitSeconds < 0 {
             throw LeaseSetError.invalidWaitSeconds(waitSeconds)
         }
+        let priority = try priority ?? LeasePriority.resolve(environment: environment, fallback: resources.priority)
+        let registry = try RegistryIdentity(paths)
+        let inherited = Set((environment[ChildEnvironment.heldResourcesKey] ?? "").split(separator: ",").map(String.init))
         try checkDescriptorLimit(resourceCount: resources.resources.count)
         let deadline = MonotonicDeadline(waitSeconds: waitSeconds)
         let admission = try await RegistryGate.shared(paths: paths, waitSeconds: waitSeconds)
@@ -166,20 +178,32 @@ public final class LeaseSet: Sendable {
         var acquiredCount = 0
         var metadataIssues: [MetadataWriteIssue] = []
         var didReportContention = false
-        var didStartWaiting = false
+        var waitingFor = resources.leases[0]
+        var queue = AdmissionQueue()
+        var request = WaitRecord(leases: resources.leases, priority: priority)
         var wait: PublishedWait?
         // This runs before the registry claim is released, so cleanup never meets a live record.
         defer { wait?.remove() }
         do {
             for lock in openedLocks {
+                waitingFor = resources.leases[acquiredCount]
                 var attempts = 0
                 while true {
                     try Task.checkCancellation()
                     if deadline.expiredBeforeAttempt(attempts: attempts) {
-                        throw LeaseSetError.timedOut(lock.resource.value)
+                        throw LeaseSetError.timedOut(waitingFor.resource.value)
                     }
                     attempts += 1
-                    if try lock.tryAcquire() {
+                    var blocker: QueueBlocker?
+                    if acquiredCount == 0 {
+                        let held = registry.held.union(inherited).sorted()
+                        if held != request.outerResources {
+                            request.outerResources = held
+                            wait?.update(request)
+                        }
+                        blocker = queue.blocker(for: request, paths: paths)
+                    }
+                    if try blocker == nil && lock.tryAcquire() {
                         acquiredCount += 1
                         let resourceLease = ResourceLease(
                             resource: lock.resource,
@@ -195,26 +219,22 @@ public final class LeaseSet: Sendable {
                         break
                     }
 
+                    let contested = blocker?.lease ?? resources.leases[acquiredCount]
+                    waitingFor = contested
                     if !didReportContention {
                         didReportContention = true
-                        onContention(
-                            ResourceLease(resource: lock.resource, mode: lock.mode),
-                            lock.readMetadata()
-                        )
+                        onContention(contested, blocker.map { .queued($0.record) } ?? lock.readMetadata())
                     }
-                    guard let delay = deadline.pollingDelay else {
-                        throw LeaseSetError.timedOut(lock.resource.value)
+                    guard let delay = deadline.pollingDelay(yielding: blocker != nil) else {
+                        throw LeaseSetError.timedOut(contested.resource.value)
                     }
-                    if !didStartWaiting {
-                        didStartWaiting = true
-                        wait = PublishedWait(
-                            WaitRecord(
-                                coordinatorPID: getpid(),
-                                resourceLeases: resources.leases,
-                                startedAt: RunRecord.timestamp()
-                            ),
-                            paths: paths
-                        )
+                    if wait == nil {
+                        request.label = initialMetadata(contested).label
+                        request.currentIndex = acquiredCount
+                        wait = PublishedWait(request, paths: paths)
+                    } else if request.currentIndex != acquiredCount {
+                        request.currentIndex = acquiredCount
+                        wait?.update(request)
                     }
                     try await Task.sleep(for: delay)
                 }
@@ -230,7 +250,7 @@ public final class LeaseSet: Sendable {
             throw error
         }
 
-        return LeaseSet(locks: openedLocks, metadataWriteIssues: metadataIssues)
+        return LeaseSet(locks: openedLocks, metadataWriteIssues: metadataIssues, registry: registry)
     }
 
     public func clearCloseOnExec() throws {
@@ -246,6 +266,7 @@ public final class LeaseSet: Sendable {
             for lock in state.locks.reversed() {
                 lock.release()
             }
+            registry.track(state.locks.map { $0.resource.value }, delta: -1)
             state.locks.removeAll(keepingCapacity: false)
         }
     }
@@ -319,8 +340,6 @@ public final class LeaseSet: Sendable {
 }
 
 private struct MonotonicDeadline {
-    private static let pollingNanoseconds: UInt64 = 25_000_000
-
     private let deadlineNanoseconds: UInt64?
     private let zeroWait: Bool
 
@@ -341,13 +360,14 @@ private struct MonotonicDeadline {
         deadlineNanoseconds = now + delta
     }
 
-    var pollingDelay: Duration? {
+    func pollingDelay(yielding: Bool) -> Duration? {
+        let interval: UInt64 = yielding ? 75_000_000 : 25_000_000
         if zeroWait { return nil }
         guard let remainingNanoseconds else {
-            return .milliseconds(25)
+            return .nanoseconds(Int64(interval))
         }
         guard remainingNanoseconds > 0 else { return nil }
-        return .nanoseconds(Int64(min(Self.pollingNanoseconds, remainingNanoseconds)))
+        return .nanoseconds(Int64(min(interval, remainingNanoseconds)))
     }
 
     func expiredBeforeAttempt(attempts: Int) -> Bool {

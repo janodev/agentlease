@@ -2,6 +2,9 @@ import AgentLeaseCore
 import ArgumentParser
 
 struct ExecutionOptions: ParsableArguments, Sendable {
+    @Option(name: .long, help: "Queue priority (normal or high). Overrides AGENTLEASE_PRIORITY and kind defaults.")
+    var priority: String?
+
     @Option(
         name: .long,
         help: "Kind of work, such as compile, test, parallel-test, or performance-test. The state root's policy.json says which resources it takes."
@@ -44,6 +47,7 @@ struct ExecutionOptions: ParsableArguments, Sendable {
         }
         command.removeFirst()
         do {
+            _ = try LeasePriority.resolve(option: priority)
             if kind == nil || !(resource + sharedResource).isEmpty {
                 _ = try ResourceSet(exclusive: resource, shared: sharedResource)
             }

@@ -1,19 +1,21 @@
 import Darwin
 import Foundation
 
-/// Since when a process has been waiting for its leases.
-///
-/// The record exists while the process waits. A killed process leaves it behind, so it is no
-/// evidence that anything still waits.
+/// Schema 1 readers ignore the optional queue fields. An unlocked record is diagnostic only.
 public struct WaitRecord: Codable, Equatable, Sendable {
-    /// The folder of the state root that holds one JSON file for each wait.
     public static let directoryName = "waits"
 
     public let schemaVersion: Int
     public let coordinatorPID: Int32
-    /// Everything the process asked for, including what it already got.
     public let resourceLeases: [ResourceLease]
     public let startedAt: String
+    public internal(set) var priority: LeasePriority?
+    public internal(set) var isPause: Bool?
+    public internal(set) var ticket: UInt64?
+    public internal(set) var id: String?
+    public internal(set) var label: String?
+    public internal(set) var currentIndex: Int?
+    public internal(set) var outerResources: [String]?
 
     public init(
         schemaVersion: Int = 1,
@@ -26,41 +28,116 @@ public struct WaitRecord: Codable, Equatable, Sendable {
         self.resourceLeases = resourceLeases
         self.startedAt = startedAt
     }
+
+    init(leases: [ResourceLease], priority: LeasePriority, pause: Bool = false) {
+        self.init(coordinatorPID: getpid(), resourceLeases: leases, startedAt: RunRecord.timestamp())
+        self.ticket = DispatchTime.now().uptimeNanoseconds
+        self.id = UUID().uuidString
+        self.priority = priority
+        self.isPause = pause
+        self.currentIndex = 0
+    }
+
+    public var current: ResourceLease? {
+        guard let currentIndex, resourceLeases.indices.contains(currentIndex) else { return nil }
+        return resourceLeases[currentIndex]
+    }
+
+    var rank: Int { isPause == true ? 2 : priority == .high ? 1 : 0 }
+
+    /// The same total order for admission and display. Old records have no ticket.
+    public func precedes(_ other: Self) -> Bool {
+        if rank != other.rank { return rank > other.rank }
+        return (ticket ?? .max, id ?? "") < (other.ticket ?? .max, other.id ?? "")
+    }
+
+    /// Read and probe the same inode, even during a simultaneous progress update.
+    public static func live(at path: String) -> Self? {
+        WaitProbe(directory: AT_FDCWD, name: path)?.record
+    }
 }
 
-/// A wait record on disk. The caller holds a registry claim until it has removed the record.
-struct PublishedWait {
-    private let name: String
-    private let paths: AgentLeasePaths
+/// Darwin reports BSD flocks through F_GETLK. This never acquires or converts a lock.
+func hasExclusiveLock(_ descriptor: Int32) -> Bool {
+    var query = Darwin.flock()
+    query.l_type = Int16(F_WRLCK)
+    query.l_whence = Int16(SEEK_SET)
+    return fcntl(descriptor, F_GETLK, &query) == 0 && query.l_type == F_WRLCK
+}
 
-    /// Nil if the record cannot be written. That must not keep anyone from getting a lease.
-    init?(_ record: WaitRecord, paths: AgentLeasePaths) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(record),
-              let directory = try? paths.openWaitsDirectory() else { return nil }
-        defer { _ = Darwin.close(directory) }
+final class WaitProbe {
+    let descriptor: Int32
+    let record: WaitRecord
 
-        // Renaming keeps readers from seeing half a record. Nobody needs it after a crash of the
-        // system, so unlike a run record it is not synced.
-        let name = UUID().uuidString + ".json"
-        let temporaryName = ".\(name).tmp"
-        let descriptor = openat(
-            directory, temporaryName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600
-        )
-        guard descriptor >= 0 else { return nil }
-        let isWritten = fchmod(descriptor, 0o600) == 0
-            && data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) } == data.count
-        _ = Darwin.close(descriptor)
-        guard isWritten, renameat(directory, temporaryName, directory, name) == 0 else {
-            _ = unlinkat(directory, temporaryName, 0)
+    init?(directory: Int32, name: String, includeLegacy: Bool = false) {
+        let fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        var keep = false
+        defer { if !keep { _ = close(fd) } }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
+              info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o777 == 0o600,
+              (1...1_048_576).contains(info.st_size), (includeLegacy || hasExclusiveLock(fd)) else { return nil }
+        var data = Data(count: Int(info.st_size))
+        guard data.withUnsafeMutableBytes({ read(fd, $0.baseAddress, $0.count) }) == info.st_size,
+              let record = try? JSONDecoder().decode(WaitRecord.self, from: data),
+              record.schemaVersion == 1 else { return nil }
+        if let id = record.id {
+            guard record.current != nil, record.priority != nil, record.ticket != nil,
+                  UUID(uuidString: id) != nil, name == id + ".json" || name.hasSuffix("/" + id + ".json"),
+                  !includeLegacy || hasExclusiveLock(fd) else { return nil }
+        } else if !includeLegacy {
             return nil
         }
-        self.name = name
-        self.paths = paths
+        self.record = record
+        descriptor = fd
+        keep = true
+    }
+
+    deinit { _ = close(descriptor) }
+}
+
+/// Each replacement is already locked when it becomes visible. Closing the old
+/// description invalidates cached probes even if the directory timestamp did not change.
+final class PublishedWait {
+    private let name: String
+    private let directory: Int32
+    private var descriptor: Int32 = -1
+
+    init?(_ record: WaitRecord, paths: AgentLeasePaths) {
+        guard let id = record.id, let directory = try? paths.openWaitsDirectory() else { return nil }
+        self.directory = directory
+        name = id + ".json"
+        guard update(record) else { return nil }
+    }
+
+    @discardableResult
+    func update(_ record: WaitRecord) -> Bool {
+        guard let data = try? JSONEncoder().encode(record) else { return false }
+        let temporary = ".\(name).tmp"
+        let fd = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        guard fchmod(fd, 0o600) == 0, flock(fd, LOCK_EX | LOCK_NB) == 0,
+              data.withUnsafeBytes({ Darwin.write(fd, $0.baseAddress, $0.count) }) == data.count,
+              renameat(directory, temporary, directory, name) == 0 else {
+            _ = unlinkat(directory, temporary, 0)
+            _ = close(fd)
+            return false
+        }
+        if descriptor >= 0 { _ = close(descriptor) }
+        descriptor = fd
+        return true
     }
 
     func remove() {
-        _ = unlinkat(paths.rootDirectoryDescriptor, "\(WaitRecord.directoryName)/\(name)", 0)
+        guard descriptor >= 0 else { return }
+        _ = unlinkat(directory, name, 0)
+        _ = close(descriptor)
+        descriptor = -1
+    }
+
+    deinit {
+        remove()
+        _ = close(directory)
     }
 }

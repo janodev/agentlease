@@ -92,16 +92,16 @@ agentlease run --kind parallel-test -- swift test --skip-build
 | `performance-test` | `host:compile`, `host:test` | |
 
 Use `parallel-test` for suites that keep every core busy, as Swift Testing does by
-default. They take turns, while a `test` can run at any time except during a
-`performance-test`. To change a kind or add one, create `~/.agentlease/policy.json`.
+default. They take turns. Shared tests can overlap until a conflicting waiter has precedence.
+To change a kind or add one, create `~/.agentlease/policy.json`.
 See [lease policy](Docs/lease-policy.md).
 
 Supervise a noninteractive command:
 
 ```sh
 agentlease run \
-  --resource notika:xcode-project-generation \
-  --shared-resource notika:derived-data:debug \
+  --resource example:xcode-project-generation \
+  --shared-resource example:derived-data:debug \
   --label "Debug build" \
   -- make build-macos
 ```
@@ -136,6 +136,7 @@ free.
 Common options for `run` and `exec` are:
 
 ```text
+--priority normal|high   Override AGENTLEASE_PRIORITY and the kind default.
 --kind <kind>            Kind of work, whose resources come from the lease policy.
 --resource <name>        Repeatable exclusive resource.
 --shared-resource <name> Repeatable shared resource.
@@ -159,12 +160,37 @@ For Beads-oriented work, pass an existing Bead ID only as correlation metadata:
 
 ```sh
 agentlease run \
-  --resource notika:tests:region-selection \
-  --bead notika-62i.1.12.1.2.1 \
+  --resource example:tests:region-selection \
+  --bead example-123 \
   -- make test-unit
 ```
 
 AgentLease never opens or changes a Beads database.
+
+## Who goes next
+
+High priority reserves the whole request against normal work. Among equals,
+the oldest waiter gets precedence on its first unacquired resource. Shared
+readers remain compatible. Running commands finish. The kernel still decides
+ownership, so a racing or older client can occasionally get ahead.
+
+~~~sh
+agentlease run --priority high --kind compile -- swift build
+AGENTLEASE_PRIORITY=high make test
+agentlease pause
+# In another terminal, to cancel the wait or release the pause
+agentlease resume
+~~~
+
+Both run and exec accept normal and high. The option wins over the environment,
+then the policy applies. Only performance-test defaults to high. **Keep priority
+out of policy.json until every reader is rebuilt.** Older versions reject the
+entire file if any kind contains that key.
+
+Pause goes first and holds every resource named by the selected registry's
+policy exclusively until Ctrl-C, SIGTERM, resume or process exit. It prints
+what is still busy. It cannot stop unrelated commands, private resources outside
+the policy, or work on another registry. See [queue admission](Docs/queue.md).
 
 ## Ownership and recovery
 

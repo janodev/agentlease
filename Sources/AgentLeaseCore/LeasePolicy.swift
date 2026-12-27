@@ -26,6 +26,7 @@ public struct LeasePolicy: Equatable, Sendable {
     private struct Leases: Decodable, Equatable, Sendable {
         var exclusive: [String] = []
         var shared: [String] = []
+        var priority: LeasePriority?
 
         init(exclusive: [String] = [], shared: [String] = []) {
             self.exclusive = exclusive
@@ -35,8 +36,21 @@ public struct LeasePolicy: Equatable, Sendable {
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: Key.self)
             // Ignoring a misspelled key would run the work without that lease.
-            for key in container.allKeys where !["exclusive", "shared"].contains(key.stringValue) {
+            for key in container.allKeys where !["exclusive", "shared", "priority"].contains(key.stringValue) {
                 throw LeasePolicy.failure("unknown key \"\(key.stringValue)\"")
+            }
+            let priorityKey = Key(stringValue: "priority")
+            if container.contains(priorityKey) {
+                guard let value = try? container.decode(LeasePriority.self, forKey: priorityKey) else {
+                    throw LeasePolicy.failure("priority must be normal or high")
+                }
+                priority = value
+                if container.allKeys.count == 1, let kind = decoder.codingPath.last?.stringValue,
+                   let standard = LeasePolicy.standardKinds[kind] {
+                    exclusive = standard.exclusive
+                    shared = standard.shared
+                    return
+                }
             }
             exclusive = try container.decodeIfPresent([String].self, forKey: Key(stringValue: "exclusive")) ?? []
             shared = try container.decodeIfPresent([String].self, forKey: Key(stringValue: "shared")) ?? []
@@ -93,7 +107,10 @@ public struct LeasePolicy: Equatable, Sendable {
         guard let leases = leases[kind] else {
             throw Self.failure("unknown kind \"\(kind)\"; known kinds are \(kinds.joined(separator: ", "))")
         }
-        return try ResourceSet(exclusive: leases.exclusive + exclusive, shared: leases.shared + shared)
+        return try ResourceSet(
+            exclusive: leases.exclusive + exclusive, shared: leases.shared + shared,
+            priority: leases.priority ?? (kind == "performance-test" ? .high : .normal)
+        )
     }
 
     private static func contents(of path: String) throws -> Data? {

@@ -13,8 +13,18 @@ struct LeasePolicyTests {
         #expect(policy.resources == ["host:compile", "host:parallel-test", "host:test"])
         #expect(try policy.resources(for: "compile") == ResourceSet(["host:compile"]))
         #expect(try policy.resources(for: "test") == ResourceSet(exclusive: [], shared: ["host:test"]))
-        #expect(try policy.resources(for: "performance-test") == ResourceSet(["host:compile", "host:test"]))
+        #expect(try policy.resources(for: "performance-test") == ResourceSet(exclusive: ["host:compile", "host:test"], shared: [], priority: .high))
         #expect(throws: AgentLeaseFailure.self) { try policy.resources(for: "typo") }
+    }
+
+    @Test("Priority alone retains standard resources")
+    func priorityOnly() throws {
+        let policy = try withPolicy(#"{"test":{"priority":"high"},"performance-test":{"priority":"normal"}}"#) {
+            try LeasePolicy(stateRoot: $0.path)
+        }
+        #expect(try policy.resources(for: "test").priority == .high)
+        #expect(try policy.resources(for: "performance-test").priority == .normal)
+        #expect(policy.resources == LeasePolicy.standard.resources)
     }
 
     @Test("Waiting for the turn of a parallel suite does not hold host:test")
@@ -38,6 +48,8 @@ struct LeasePolicyTests {
     }
 
     @Test("A file that cannot be used is an error", arguments: [
+        #"{"test":{"shared":["a"],"priority":"urgent"}}"#,
+        #"{"test":{"shared":["a"],"priority":null}}"#,
         "", "{", "[]", #"{"test": {"exclusve": ["host:test"]}}"#, #"{"test": {}}"#,
         #"{"test": {"shared": ["not valid"]}}"#, #"{"test": {"shared": ["a"], "exclusive": ["a"]}}"#,
         #"{"test": "host:test"}"#,

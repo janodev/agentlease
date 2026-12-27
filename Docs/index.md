@@ -3,6 +3,7 @@
 * [Implementation brief](IMPLEMENTATION_BRIEF.md) - Defines the ownership contract, version amendments, safety invariants, tests, and implementation milestones.
 * [Direct exec lifecycle](direct-exec.md) - Records direct replacement, descriptor handoff, signal-mask inheritance, and failure behavior.
 * [Lease policy](lease-policy.md) - Defines the kinds of work, the resources each takes, and the file that changes them.
+* [Queue admission](queue.md) - Priority, progress, liveness and pause.
 * [Locking core](locking-core.md) - Records filesystem, descriptor, registry coordination, and persistence invariants.
 * [Coordinated retention](retention.md) - Defines guarded idle-resource retirement, conservative run-history pruning, and opt-in daily cleanup.
 * [Shared resources and inherited descriptor manifest](shared-resources.md) - Defines AgentLease 2 shared/exclusive acquisition, versioned records, and the trusted-child descriptor envelope.

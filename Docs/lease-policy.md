@@ -45,3 +45,28 @@ on could run work without its leases. So does an unknown kind.
 
 The policy is cooperative like every lease: it has no effect on a command that is
 not started through AgentLease or a tool that uses it.
+
+# Priority and compatibility
+
+**Do not put a priority key in ~/.agentlease/policy.json until every tool,
+including every independently linked adapter, has been rebuilt.** One such
+key anywhere makes older strict readers reject the whole policy, even for
+an unrelated kind. Leave the existing file unchanged during rollout.
+
+The standard priority of performance-test is high. All other kinds, including
+new ones, default to normal. Replacing resource lists without a priority keeps
+that default. A standard kind can change only its priority and keep its standard
+lists. For example, after all readers support it, a policy can contain
+
+~~~json
+{"compile":{"priority":"high"},"render":{"exclusive":["gpu"],"priority":"normal"}}
+~~~
+
+The run and exec option --priority overrides AGENTLEASE_PRIORITY, which
+overrides the kind. Both accept exactly normal or high. An invalid selected
+value is an error. Direct callers get the kind priority on ResourceSet and
+LeaseSet.acquire applies the environment unless explicitly overridden.
+
+Pause takes the union of all configured names exclusively, including shared
+names, ahead of both priorities. It reads the policy once. Do not change
+the policy while paused. See [queue admission](queue.md).

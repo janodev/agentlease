@@ -58,10 +58,10 @@ The first useful invocation should look like this:
 
 ```sh
 agentlease run \
-  --resource notika:xcode-project-generation \
-  --resource notika:derived-data:debug \
+  --resource example:xcode-project-generation \
+  --resource example:derived-data:debug \
   --label "Select region tests" \
-  --bead notika-62i.1.12.1.2.1 \
+  --bead example-123 \
   -- make test-agent-development-control
 ```
 
@@ -231,9 +231,9 @@ Examples:
 
 ```text
 host:macos-ui
-notika:xcode-project-generation
-notika:derived-data:debug
-notika:derived-data:release
+example:xcode-project-generation
+example:derived-data:debug
+example:derived-data:release
 workspace:4f98...:beads-writer
 ```
 
@@ -565,10 +565,10 @@ Current version-2 shape (the legacy `resources` array is retained):
   "runID": "UUID",
   "mode": "run",
   "state": "exited",
-  "resources": ["notika:derived-data:debug"],
-  "resourceLeases": [{"resource":"notika:derived-data:debug","mode":"exclusive"}],
+  "resources": ["example:derived-data:debug"],
+  "resourceLeases": [{"resource":"example:derived-data:debug","mode":"exclusive"}],
   "label": "Select region tests",
-  "bead": "notika-62i.1.12.1.2.1",
+  "bead": "example-123",
   "coordinatorPID": 1234,
   "childPID": 1235,
   "workingDirectory": "/absolute/path",
@@ -977,7 +977,7 @@ isolated state root, bounded waits, and explicit teardown of its processes.
 These CLI tests need no desktop UI or Simulator interaction. Any later test that
 does interact with those surfaces must follow the applicable SimLease workflow.
 
-The implementation handoff ends at this standalone CLI. Changes to Notika,
+The implementation handoff ends at this standalone CLI. Changes to project tools,
 SimLease, Beads databases, and existing build workflows are outside these
 milestones.
 
@@ -1003,35 +1003,3 @@ The first release is complete when:
 - the root Makefile's build and test targets (wrapping `swift build` and
   `swift test`) and `git diff --check` pass. Do not introduce SwiftFormat or
   SwiftLint; keep imports alphabetically sorted.
-
-## Local reference implementations
-
-Inspect these local sources before implementing, while keeping AgentLease a
-separate generic tool:
-
-- `/Users/jano/Developer/code/janodev/simlease/Docs/current-architecture.md`
-- `/Users/jano/Developer/code/janodev/simlease/Docs/macos-ui-lock.md`
-- `/Users/jano/Developer/code/janodev/simlease/Sources/SimLeaseCore/FileLock.swift`
-- `/Users/jano/Developer/code/janodev/simlease/Sources/simlease/SimleaseCLI.swift`
-- `/Users/jano/Developer/code/janodev/simlease/Sources/simlease/MacOSUICommand.swift`
-- `/Users/jano/Developer/code/janodev/simlease/Tests/SimLeaseCoreTests/FileLockTests.swift`
-
-SimLease already demonstrates persistent Darwin `flock` files, monotonic wait
-deadlines, explicit descriptor inheritance, supervised signal forwarding, and
-direct `exec` for a host-wide UI gate. Reuse learned invariants, but do not make
-AgentLease import SimLease or take responsibility for simulator creation.
-
-Do not copy SimLease's current `FileLock.release()` implementation: it explicitly
-calls `LOCK_UN`. AgentLease must close without unlocking so inheriting children
-and descendants retain ownership after the coordinator releases its reference.
-
-Notika's current build coordinator is another requirements source:
-
-- `/Users/jano/Developer/code/janodev/Notika/Scripts/notika_dev.py`
-- `/Users/jano/Developer/code/janodev/Notika/Makefile`
-
-Study it for generated-project and DerivedData resource boundaries, command
-provenance, cancellation, and artifact handling. Do not begin by porting that
-large script line for line. Implement the small generic lock-and-command
-contract above, then integrate it with one opt-in Notika Make target as a later,
-separately authorized migration experiment.

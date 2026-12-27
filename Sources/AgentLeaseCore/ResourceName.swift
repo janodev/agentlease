@@ -84,17 +84,38 @@ public struct ResourceLease: Codable, Equatable, Sendable {
     }
 }
 
+public enum LeasePriority: String, Codable, Sendable {
+    case normal, high
+
+    public static let environmentKey = "AGENTLEASE_PRIORITY"
+
+    public static func resolve(
+        option: String? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        fallback: Self = .normal
+    ) throws -> Self {
+        guard let value = option ?? environment[environmentKey] else { return fallback }
+        guard let priority = Self(rawValue: value) else {
+            throw AgentLeaseFailure(kind: .environment, operation: "priority",
+                                    message: "\(option == nil ? environmentKey : "--priority") must be normal or high")
+        }
+        return priority
+    }
+}
+
 public struct ResourceSet: Equatable, Sendable {
     public static let maximumCount = 64
     public static let maximumEnvironmentBytes = 4_096
 
     public let leases: [ResourceLease]
+    public let priority: LeasePriority
 
     public init(_ values: [String]) throws {
         try self.init(exclusive: values, shared: [])
     }
 
-    public init(exclusive: [String], shared: [String]) throws {
+    public init(exclusive: [String], shared: [String], priority: LeasePriority = .normal) throws {
+        self.priority = priority
         let values = exclusive + shared
         guard !values.isEmpty else {
             throw ResourceValidationError.emptySet

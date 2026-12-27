@@ -107,6 +107,11 @@ func reportContention(
     lease: ResourceLease,
     metadataRead: BoundedMetadataRead
 ) {
+    if let waiter = metadataRead.queuedAhead {
+        let task = waiter.label.map { "\($0) " } ?? ""
+        stderr("waiting for \(lease.mode.rawValue) resource \(lease.resource.value) behind \(task)pid=\(waiter.waitingPID)")
+        return
+    }
     var owner = ""
     if case .data(let data) = metadataRead,
        let metadata = try? JSONDecoder().decode(LockMetadata.self, from: data),

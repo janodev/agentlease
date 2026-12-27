@@ -202,6 +202,7 @@ private struct RunExecutor: Sendable {
                 resources,
                 paths: paths,
                 waitSeconds: try remainingAcquisitionWait(options.waitSeconds, since: admissionStarted),
+                priority: options.priority.flatMap(LeasePriority.init(rawValue:)),
                 initialMetadata: { lease in
                     metadata.value(lease: lease, state: .acquiring, childPID: nil)
                 },

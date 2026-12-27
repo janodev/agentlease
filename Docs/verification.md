@@ -111,3 +111,23 @@ Subprocess behavior that affects session creation, descriptor inheritance,
 signal defaults, process-group escalation, and reaping remains covered by the
 dedicated spike suite described in
 [Swift Subprocess integration](subprocess-integration.md).
+
+# Queue checks
+
+Run make test for process ordering, nested ownership, cancellation and pause.
+The following checks use separate temporary registries. Supply paths to a
+binary built at 06ba688 and one built from this checkout.
+
+~~~sh
+python3 Scripts/check-compatibility.py "$old" "$new"
+python3 Scripts/check-stream.py "$new"
+python3 Scripts/stress-queue.py "$new" 240
+python3 Scripts/wait-cpu.py "$old" 30
+python3 Scripts/wait-cpu.py "$new" 30
+~~~
+
+The stress driver drains finite batches so high arrivals cannot mask a stuck
+normal request. Each admitted child takes independent nonblocking shadow locks
+for its declared modes. After every batch the driver probes every resource and
+verifies exclusive cleanup removed the abandoned records and idle files. The
+CPU check samples aggregate user and system time of 20 settled waiters only.

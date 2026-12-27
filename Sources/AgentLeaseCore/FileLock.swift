@@ -64,6 +64,30 @@ public enum BoundedMetadataRead: Equatable, Sendable {
     case unreadable(AgentLeaseFailure)
 }
 
+/// Sent through the existing data callback so clients switching over
+/// BoundedMetadataRead keep compiling. This is never written to lock metadata.
+public struct QueueContention: Codable, Equatable, Sendable {
+    public let waitingPID: Int32
+    public let label: String?
+
+    init(_ waiter: WaitRecord) {
+        waitingPID = waiter.coordinatorPID
+        label = waiter.label.map { AgentLeaseFailure.bounded($0) }
+    }
+}
+
+public extension BoundedMetadataRead {
+    var queuedAhead: QueueContention? {
+        guard case .data(let data) = self else { return nil }
+        return try? JSONDecoder().decode(QueueContention.self, from: data)
+    }
+
+    internal static func queued(_ waiter: WaitRecord) -> Self {
+        guard let data = try? JSONEncoder().encode(QueueContention(waiter)) else { return .absent }
+        return .data(data)
+    }
+}
+
 public final class FileLock {
     public static let maximumMetadataBytes = 4_096
     public static let minimumOwnedDescriptor: Int32 = 64
@@ -111,6 +135,14 @@ public final class FileLock {
 
     public var inheritedDescriptor: Int32? {
         acquired && descriptor >= 0 ? descriptor : nil
+    }
+
+    /// Non-owning preflight for an exclusive pause attempt. Always follow with flock.
+    var hasConflictingLock: Bool {
+        var query = Darwin.flock()
+        query.l_type = Int16(F_WRLCK)
+        query.l_whence = Int16(SEEK_SET)
+        return fcntl(descriptor, F_GETLK, &query) == 0 && query.l_type != F_UNLCK
     }
 
     public var isAcquired: Bool {

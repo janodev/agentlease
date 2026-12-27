@@ -8,6 +8,8 @@ struct AgentLeaseCommand: AsyncParsableCommand {
         subcommands: [
             CleanupCommand.self,
             ExecCommand.self,
+            PauseCommand.self,
+            ResumeCommand.self,
             RunCommand.self,
             StatusCommand.self,
             VerifyInheritedExclusiveCommand.self,

@@ -74,14 +74,6 @@ exclusive lock is held. Shared holders never mutate the common metadata file,
 because multiple in-place truncate/write sequences would race. Metadata failure
 is collected as a diagnostic and never changes lock ownership.
 
-`LeaseSet` publishes a `WaitRecord` in the root's `waits` directory when it first
-finds a resource taken and is going to wait: the coordinator's process identifier,
-the requested leases, and since when it waits. It removes the record when the wait
-ends in any way, still under its registry claim. The directory is created by the
-first wait. Failure to write a record is ignored, because only observers use it. A
-killed process leaves its record behind, so a record never proves that something
-waits. A zero wait writes none.
-
 Every acquired set can produce the bounded, deterministic
 `AGENTLEASE_LEASE_DESCRIPTORS` manifest described in
 [Shared resources and inherited descriptor manifest](shared-resources.md).
@@ -94,3 +86,41 @@ production command-line switch.
 The complete replacement operation holds a shared registry claim, excluding
 cleanup while a temporary record is being written or renamed. JSON inode locks
 cannot provide this exclusion because replacement changes the named inode.
+
+# Why waiting for a turn cannot introduce a cycle
+
+[Queue admission](queue.md) runs only before the first successful resource
+flock of a set. A pending set keeps the shared registry claim, locks its wait
+record before publication and removes its own record before releasing that
+claim. Queue checks and retries share the monotonic deadline. Kernel retries
+sleep up to 25 ms and courtesy retries up to 75 ms. A zero budget checks both
+once and never publishes. A failed publication loses precedence, never exclusion.
+
+Consider a stable wait cycle. If every edge means “give way”, each edge goes
+to a strictly better priority, ticket or UUID. That cannot return to its start.
+A kernel edge must therefore enter a holder. Partial sets never give way and
+within one set kernel waits strictly increase in resource-name order. A mixed
+cycle must include a task giving way while it holds a resource from outside
+this acquisition. Take the first courtesy edge after a kernel edge. Its source
+must be such a nested task. The predecessor it defers to must be able to reach
+one of its outer resources along the rest of the cycle.
+
+Before adding that edge, search from the proposed predecessor through both
+kinds of possible dependencies. Follow requests to outstanding prefixes and
+outer holdings, and follow precedence from requests with no prefix. If any
+reachable request names an outer resource of ours, try the kernel directly.
+This includes chains through several intermediate holders and courtesy edges.
+An ordinary build-slot owner still gives way to a high host waiter even when
+another unrelated build wants that slot. Outer names are conservative across
+modes. Count local sets by registry device and inode and add names inherited
+in AGENTLEASE_HELD_RESOURCES. An old record has no outer names, so assume
+it may hold anything when searching for a reason to *remove* an edge.
+
+The argument assumes cooperating clients in one registry with visible wait
+dependencies. Revisit changing snapshots on retry. An unlocked record cannot
+add an edge. A broken registry or a client hiding a dependency can defeat
+scheduling. Callers must still exclude pre-existing kernel-only cycles across
+separate acquisitions, including upgrades, and cycles through unrelated
+external locks. Pause avoids adding such an inversion by dropping any partial
+set before sleeping, including when a policy names a slot that sorts after
+the host lease its holder needs to finish.

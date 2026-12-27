@@ -30,7 +30,7 @@ so cleanup can inspect other idle files while applications remain open. Their
 resource flocks continue protecting their inodes.
 
 `run`, `exec`, and `LeaseSet` obtain shared admission with cancellation-aware
-nonblocking polling, at most every 25 ms. Registry admission and resource
+nonblocking polling, sleeping up to 25 ms for locks and 75 ms for queue precedence. Registry admission and resource
 acquisition share `--wait-seconds`; expiry reports acquisition timeout. A signal
 while `run` awaits admission cancels that wait before any record or child is
 published. Synchronous inspection, publication, inherited verification, and
@@ -63,7 +63,7 @@ and descendants after coordinator exit. A historical record may remain longer
 than seven days while another run uses the same resource. Malformed, oversized,
 unrecognized, and unsafe entries remain untouched and appear as errors.
 
-Wait records need neither an age nor a probe. A process that waits holds a shared
+During cleanup, wait records need neither an age nor a probe. A process that waits holds a shared
 registry claim, so under the exclusive one every record left belongs to a process
 that was killed. Cleanup removes them all, and reports them as `waitRecord`.
 
