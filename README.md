@@ -1,22 +1,21 @@
 # AgentLease
 
-AgentLease coordinates access to shared machine resources, letting coding agents
-take turns when their work would conflict.
+**Makes coding agents take turns.**
 
-## Companion tools
+Two agents compiling at once slow each other down. Two agents clicking on the
+same screen break each other's tests. Put `agentlease` before a command, and it
+waits until the resource it needs is free.
 
-Run multiple coding agents on one Mac with less resource contention, lighter
-simulators, and less disk clutter. Competing builds and desktop UI tests take
-turns while independent work continues in parallel.
+```sh
+agentlease run --kind compile -- swift build
+```
 
-This project is part of a set of tools:
+- **No stale locks.** A lock is released when the work ends, even after a crash.
+- **Share or reserve.** Many agents can read a resource at once, or one can have
+  it for itself.
+- **Jump the queue.** Move an urgent task to run next.
 
-- [AgentBuild](https://github.com/janodev/agentbuild) coordinates builds and tests, reuses caches, and records results.
-- [AgentLease](https://github.com/janodev/agentlease) coordinates access to shared resources, reducing contention and preventing conflicting work.
-- [SimLease](https://github.com/janodev/simlease) provides disposable simulators, cleans them up afterward, and queues macOS UI automation.
-- [SimSlim](https://github.com/janodev/simslim) disables unneeded Simulator background services to reduce memory use.
-
-AgentLease, SimLease, and SimSlim work independently. AgentBuild is a build driver that runs supported project workflows and coordinates the other tools as needed.
+[Install](#install) · [Use](#use) · [Companion tools](#companion-tools)
 
 ## Why AgentLease?
 
@@ -343,6 +342,21 @@ coordination and rollout contract.
 A terminal-record failure preserves a nonzero child result; it changes an
 otherwise successful supervised result to 70. Lock metadata writes are
 best-effort and never change command execution or exit status.
+
+## Companion tools
+
+Run multiple coding agents on one Mac with less resource contention, lighter
+simulators, and less disk clutter. Competing builds and desktop UI tests take
+turns while independent work continues in parallel.
+
+This project is part of a set of tools:
+
+- [AgentBuild](https://github.com/janodev/agentbuild) coordinates builds and tests, reuses caches, and records results.
+- [AgentLease](https://github.com/janodev/agentlease) coordinates access to shared resources, reducing contention and preventing conflicting work.
+- [SimLease](https://github.com/janodev/simlease) provides disposable simulators, cleans them up afterward, and queues macOS UI automation.
+- [SimSlim](https://github.com/janodev/simslim) disables unneeded Simulator background services to reduce memory use.
+
+AgentLease, SimLease, and SimSlim work independently. AgentBuild is a build driver that runs supported project workflows and coordinates the other tools as needed.
 
 ## Development and documentation
 
